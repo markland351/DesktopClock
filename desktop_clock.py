@@ -17,17 +17,14 @@ import sys
 import tempfile
 import threading
 import tkinter as tk
+import traceback
 import wave
 from datetime import date, datetime, timedelta
 
+import numpy as np
 import pythoncom
 import win32com.client
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageTk
-
-try:
-    import numpy as np
-except ImportError:  # numpy 缺失时退化为纯 PIL 路径
-    np = None
+from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 try:
     import winsound
@@ -143,22 +140,32 @@ class LayeredSurface:
         self._pt = wintypes.POINT(0, 0)
         self._bf = self._BlendFunction(self._AC_SRC_OVER, 0, 255, self._AC_SRC_ALPHA)
 
+        # 复用缓冲区：避免每帧重新分配约 7MB 的 BGRA 数组与中间结果
+        self._bgra = np.empty((height, width, 4), dtype=np.uint8)
+        self._alpha = np.empty((height, width), dtype=np.uint16)
+        self._tmp = np.empty((height, width), dtype=np.uint16)
+
     def update(self, rgba: Image.Image, opacity: float = 1.0):
         """把 RGBA 图像按预乘 alpha 写入 DIB 并更新分层窗口。"""
-        import numpy as np
-
         if rgba.size != (self.width, self.height):
             rgba = rgba.resize((self.width, self.height), Image.LANCZOS)
-        arr = np.asarray(rgba.convert("RGBA"), dtype=np.float32)
-        alpha = arr[:, :, 3] * opacity
-        f = alpha[:, :, None] / 255.0
-        rgb = arr[:, :, :3] * f
-        bgra = np.empty((self.height, self.width, 4), dtype=np.uint8)
-        bgra[:, :, 0] = np.clip(rgb[:, :, 2], 0, 255)   # B
-        bgra[:, :, 1] = np.clip(rgb[:, :, 1], 0, 255)   # G
-        bgra[:, :, 2] = np.clip(rgb[:, :, 0], 0, 255)   # R
-        bgra[:, :, 3] = np.clip(alpha, 0, 255)          # A
-        ctypes.memmove(self.bits, bgra.ctypes.data, self.width * self.height * 4)
+        arr = np.asarray(rgba.convert("RGBA"), dtype=np.uint8)
+
+        # 用整数完成“alpha 缩放 + 预乘”，不再每帧往返 float32。
+        opacity = max(0.0, min(1.0, float(opacity)))
+        scale = int(round(opacity * 256.0))
+        np.multiply(arr[:, :, 3], scale, out=self._alpha, dtype=np.uint16)
+        np.right_shift(self._alpha, 8, out=self._alpha)
+
+        # BGRA = (B, G, R, A)，RGB 通道先乘 alpha 再除 255 四舍五入
+        for src_channel, dst_channel in ((2, 0), (1, 1), (0, 2)):
+            np.multiply(arr[:, :, src_channel], self._alpha, out=self._tmp, dtype=np.uint16)
+            np.add(self._tmp, 127, out=self._tmp)
+            np.floor_divide(self._tmp, 255, out=self._tmp)
+            self._bgra[:, :, dst_channel] = self._tmp
+        self._bgra[:, :, 3] = self._alpha
+
+        ctypes.memmove(self.bits, self._bgra.ctypes.data, self.width * self.height * 4)
         return bool(self.u.UpdateLayeredWindow(
             self.hwnd, self.hdc_screen, None, ctypes.byref(self._size),
             self.hdc_mem, ctypes.byref(self._pt), 0, ctypes.byref(self._bf),
@@ -177,6 +184,54 @@ class LayeredSurface:
             self.hdc_mem = None
 
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".win_desktop_clock.json")
+
+# 当前 UI 缩放（按系统 DPI 在启动时确定；预览渲染默认为 1.0）
+_UI_SCALE = 1.0
+
+
+def _detect_ui_scale(root) -> float:
+    """返回系统 DPI 对应的界面缩放倍数（96 DPI = 1.0）。"""
+    dpi = 0
+    try:
+        hwnd = int(root.winfo_id())
+        dpi = int(ctypes.windll.user32.GetDpiForWindow(hwnd))
+    except Exception:
+        dpi = 0
+    if not dpi or dpi < 48:
+        try:
+            dpi = int(round(root.winfo_fpixels("1i")))
+        except Exception:
+            dpi = 96
+    return max(1.0, min(2.0, dpi / 96.0))
+
+
+ERROR_LOG_PATH = os.path.join(tempfile.gettempdir(), "desktop_clock_error.log")
+
+
+def _write_error_log(e: BaseException, detail: str):
+    try:
+        with open(ERROR_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(f"\n[{datetime.now():%Y-%m-%d %H:%M:%S}] {e!r}\n{detail}\n")
+    except Exception:
+        pass
+
+
+def report_fatal_error(e: BaseException):
+    """把异常写入 %TEMP% 日志，并用系统 MessageBox 提示用户（打包成 GUI 后没有控制台）。"""
+    detail = traceback.format_exc()
+    _write_error_log(e, detail)
+    try:
+        text = (
+            "桌面时钟启动或运行失败。\n\n"
+            f"{e}\n\n详细信息已写入日志：\n{ERROR_LOG_PATH}"
+        )
+        ctypes.windll.user32.MessageBoxW(0, text, "桌面时钟", 0x10)
+    except Exception:
+        try:
+            sys.stderr.write(detail)
+        except Exception:
+            pass
+
 
 # ---------------------------------------------------------------- 视觉参数
 DIAL_W, DIAL_H = 320, 320   # 表盘逻辑尺寸（正圆部分）
@@ -199,7 +254,7 @@ _ASSET_DIRS = [
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets"),
     os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "assets"),
     getattr(sys, "_MEIPASS", "") and os.path.join(sys._MEIPASS, "assets"),
-    r"D:\V\TIMER-B\assets",
+    os.path.join(os.getcwd(), "assets"),
 ]
 _asset_cache = {}
 
@@ -216,7 +271,7 @@ def _find_asset(name: str) -> str:
 
 
 def load_asset(name: str):
-    """加载外部素材（带缓存），不存在返回 None。"""
+    """加载外部素材（成功结果缓存），不存在返回 None。"""
     if name in _asset_cache:
         return _asset_cache[name]
     img = None
@@ -227,9 +282,10 @@ def load_asset(name: str):
         except Exception as e:
             print(f"素材加载失败 {path}: {e}")
             img = None
-    if img is not None and name == "case_ring.png":
-        img = _polish_case_ring(img)
-    _asset_cache[name] = img
+    if img is not None:
+        if name == "case_ring.png":
+            img = _polish_case_ring(img)
+        _asset_cache[name] = img
     return img
 
 
@@ -239,8 +295,6 @@ def _polish_case_ring(ring: Image.Image) -> Image.Image:
     照片提取的外缘带有暗褐反光斑与轻微不规则边界，直接显示会显得轮廓发暗、
     不够圆润。这里只处理最外侧约 4 个逻辑像素，保留表圈中段原有的金属质感。
     """
-    import numpy as np
-
     arr = np.asarray(ring.convert("RGBA"), dtype=np.float32)
     h, w, _ = arr.shape
     cx = cy = (w - 1) / 2.0
@@ -294,16 +348,13 @@ def _load_geometry():
         except Exception as e:
             print(f"geometry.json 读取失败: {e}")
             geo = None
-    _asset_cache["geometry"] = geo
+    if geo is not None:
+        _asset_cache["geometry"] = geo
     return geo
 
 
 # 配色
 COL_INK = (38, 38, 42)           # 刻度、数字、品牌主色
-COL_GOLD_LIGHT = (242, 216, 132)   # 金色指针（亮面）
-COL_GOLD_MID = (210, 174, 78)      # 金色指针（深面）
-COL_GOLD_DARK = (180, 144, 54)     # 金色指针（暗面）
-COL_GOLD_EDGE = (146, 114, 36)     # 金色描边
 
 # NOMOS 式数字/品牌字体
 FONT_DIR = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
@@ -320,6 +371,7 @@ JIEQI_NAMES = [
     "立夏", "小满", "芒种", "夏至", "小暑", "大暑", "立秋", "处暑",
     "白露", "秋分", "寒露", "霜降", "立冬", "小雪", "大雪", "冬至",
 ]
+_jieqi_cache = {}
 _JIEQI_C = [
     5.4055, 20.12, 4.6295, 19.4599, 6.3826, 21.4155, 5.59, 20.888,
     6.318, 21.86, 6.5, 22.2, 7.928, 23.65, 8.35, 23.95,
@@ -338,7 +390,13 @@ def _solar_term_date(year: int, term_index: int) -> date:
 
 
 def next_jieqi_info(today: date):
-    """返回 (节气名称, 距今天数)；今天恰好是节气日时天数为 0。"""
+    """返回 (节气名称, 距今天数)；今天恰好是节气日时天数为 0。
+
+    结果按日期缓存：表盘只在跨天时需要新的节气信息，没必要每帧重算 48 个日期。
+    """
+    cached = _jieqi_cache.get(today)
+    if cached is not None:
+        return cached
     candidates = []
     for y in (today.year, today.year + 1):
         for idx in range(24):
@@ -347,7 +405,11 @@ def next_jieqi_info(today: date):
                 candidates.append((d, JIEQI_NAMES[idx]))
     candidates.sort(key=lambda item: item[0])
     target_date, name = candidates[0]
-    return name, (target_date - today).days
+    result = (name, (target_date - today).days)
+    if len(_jieqi_cache) >= 8:
+        _jieqi_cache.clear()
+    _jieqi_cache[today] = result
+    return result
 
 
 def font(kind: str, size: float, variation: str = None):
@@ -375,20 +437,22 @@ def spaced_text_centered(draw, center, text, fnt, fill, spacing=0.0):
     if not text:
         return
     widths = [draw.textlength(ch, font=fnt) for ch in text]
-    total = sum(widths) + spacing * max(0, len(text) - 1)
-    bbox = draw.textbbox((0, 0), text, font=fnt, anchor="ls")
-    top, bottom = bbox[1], bbox[3]
-    x = center[0] - total / 2.0
-    baseline_y = center[1] - (top + bottom) / 2.0
+    xs = []
+    x = 0.0
+    left = top = float("inf")
+    right = bottom = float("-inf")
     for ch, w in zip(text, widths):
-        draw.text((x, baseline_y), ch, font=fnt, fill=fill, anchor="ls")
+        bbox = draw.textbbox((x, 0), ch, font=fnt, anchor="ls")
+        left = min(left, bbox[0])
+        top = min(top, bbox[1])
+        right = max(right, bbox[2])
+        bottom = max(bottom, bbox[3])
+        xs.append(x)
         x += w + spacing
-
-
-def _circle_mask(size, cx, cy, r):
-    mask = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(mask).ellipse([cx - r, cy - r, cx + r, cy + r], fill=255)
-    return mask
+    draw_x = center[0] - (left + right) / 2.0
+    baseline_y = center[1] - (top + bottom) / 2.0
+    for ch, ch_x in zip(text, xs):
+        draw.text((ch_x + draw_x, baseline_y), ch, font=fnt, fill=fill, anchor="ls")
 
 
 def _annulus_mask(size, cx, cy, r_in, r_out):
@@ -404,14 +468,17 @@ _static_cache = {"img": None}
 _base_cache = {"img": None, "key": None}
 
 
-def _render_base(date_txt: str, jieqi_txt: str) -> Image.Image:
+def _render_base(date_txt: str, jieqi_txt: str, scale: float = 1.0) -> Image.Image:
     """渲染并缓存最终尺寸的静态底图（表壳、刻度、数字、小秒盘底、日期文字）。
 
-    底图内容仅在日期或节气信息变化时才需要重画，因此按这两个文本做缓存键；
-    缩放（含去黑边的颜色蔓延）只在这里做一次，之后每帧直接复用。
+    底图内容仅在日期、节气信息或界面缩放变化时才需要重画；缩放只在这里做一次。
     返回带真实 alpha 通道的 RGBA 图，由分层窗口直接按像素透明度合成。
     """
-    key = (date_txt, jieqi_txt)
+    target = (
+        max(1, int(round(W * scale))),
+        max(1, int(round(H * scale))),
+    )
+    key = (date_txt, jieqi_txt, target)
     if _base_cache["img"] is not None and _base_cache["key"] == key:
         return _base_cache["img"]
 
@@ -419,7 +486,7 @@ def _render_base(date_txt: str, jieqi_txt: str) -> Image.Image:
     d = ImageDraw.Draw(static)
     _draw_date_block(d, CX * SS, date_txt, jieqi_txt)
 
-    base = _resize_premultiplied(static, (W, H))
+    base = _resize_premultiplied(static, target)
     # 极低 alpha 的缩放 ringing 直接归零，避免轮廓外出现微弱光晕
     a = np.array(base, dtype=np.uint8, copy=True)
     a[:, :, 3][a[:, :, 3] < 4] = 0
@@ -667,7 +734,8 @@ COL_HAND_SHADE = (150, 118, 48)      # 指针背光面（朝下一侧，暗金�
 COL_HAND_EDGE = (104, 80, 28)        # 指针描边（深金色轮廓）
 
 
-def _draw_hand(draw, cx, cy, angle, length, width, tail=10.0, scale=None):
+def _draw_hand(draw, cx, cy, angle, length, width, tail=10.0, scale=None,
+               edge_width=0.3, tail_outline=True):
     """绘制 NOMOS 直针：上下等宽的恒定宽度针身，末端做圆弧收尾（不收尖角）。
 
     还原实物指针特征：针身从根部到针尖宽度保持恒定（不是线性收窄的三角形），
@@ -679,6 +747,8 @@ def _draw_hand(draw, cx, cy, angle, length, width, tail=10.0, scale=None):
       width:  针身恒定宽度（逻辑像素）
       tail:   穿过中心向反方向伸出的尾翼长度（逻辑像素）
       scale:  绘制倍率，默认 SS（超采样底图）；动态层用 1
+      edge_width: 针身边缘描边宽度（逻辑像素）
+      tail_outline: 是否给尾翼画描边（小秒针不需要）
     """
     sc = SS if scale is None else scale
     ux, uy = math.cos(angle), math.sin(angle)
@@ -731,7 +801,7 @@ def _draw_hand(draw, cx, cy, angle, length, width, tail=10.0, scale=None):
     draw.polygon([tail_r, mid_root, tail_tip], fill=fill_r)
 
     # 4. 轮廓细描边，勾出直针+圆头的清晰边界
-    ew = max(1, int(0.3 * sc))
+    ew = max(1, int(edge_width * sc))
     draw.line([root_l, shoulder_l], fill=edge_c, width=ew)
     draw.line([root_r, shoulder_r], fill=edge_c, width=ew)
     draw.arc(
@@ -739,8 +809,9 @@ def _draw_hand(draw, cx, cy, angle, length, width, tail=10.0, scale=None):
         math.degrees(angle) - 90, math.degrees(angle) + 90,
         fill=edge_c, width=ew,
     )
-    draw.line([tail_l, tail_tip], fill=edge_c, width=max(1, int(0.28 * sc)))
-    draw.line([tail_r, tail_tip], fill=edge_c, width=max(1, int(0.28 * sc)))
+    if tail_outline:
+        draw.line([tail_l, tail_tip], fill=edge_c, width=max(1, int(0.28 * sc)))
+        draw.line([tail_r, tail_tip], fill=edge_c, width=max(1, int(0.28 * sc)))
 
 
 # 时针：略宽略短；分针：细长；均为上下等宽、仅针尖收锐角的直针
@@ -748,7 +819,7 @@ _HOUR_HAND_WIDTH = 4.2
 _MINUTE_HAND_WIDTH = 3.0
 
 
-def render_face(now: datetime, cfg: dict) -> Image.Image:
+def render_face(now: datetime, scale: float = None) -> Image.Image:
     """合成当前时刻的表盘图像（RGBA，带真实 alpha 通道）。
 
     为了流畅，把画面拆成两部分：
@@ -759,13 +830,15 @@ def render_face(now: datetime, cfg: dict) -> Image.Image:
     动态层在 4x 超采样画布上绘制后缩放合成，保证指针的细描边与原版一致
     （1x 直接画会让 1px 描边显得过重）。因为只缩放指针区域，开销很小。
 
-    静态底图的缩放（原本每帧要花 2.5 秒）与抠图现在都只做一次。
+    scale 为系统 DPI 对应的物理缩放倍数，1.0 时输出逻辑尺寸 W×H。
     """
+    if scale is None:
+        scale = _UI_SCALE
     date_txt = f"{now.month}月{now.day}日 周{'一二三四五六日'[now.weekday()]}"
     jieqi_name, jieqi_days = next_jieqi_info(now.date())
     jieqi_txt = f"下一个节气{jieqi_name}还有{jieqi_days}天"
 
-    base = _render_base(date_txt, jieqi_txt)
+    base = _render_base(date_txt, jieqi_txt, scale)
     img = base.copy()
 
     # 动态层：在 4x 超采样画布上绘制指针，再缩放合成，保证细描边与原版一致
@@ -827,8 +900,12 @@ def render_face(now: datetime, cfg: dict) -> Image.Image:
 
     # 缩放动态层并按真实 alpha 合成到底图上（保留 RGBA 透明通道）。
     # 指针是纯色硬边图形，用 BILINEAR 缩放即可，省下 LANCZOS 的开销。
-    dyn = dyn.resize((bw, bh), Image.BILINEAR)
-    img.alpha_composite(dyn, (ox0, oy0))
+    px0 = int(round(ox0 * scale))
+    py0 = int(round(oy0 * scale))
+    px1 = max(px0 + 1, int(round(ox1 * scale)))
+    py1 = max(py0 + 1, int(round(oy1 * scale)))
+    dyn = dyn.resize((px1 - px0, py1 - py0), Image.BILINEAR)
+    img.alpha_composite(dyn, (px0, py0))
     return img
 
 
@@ -843,8 +920,6 @@ def _resize_premultiplied(img: Image.Image, size) -> Image.Image:
     透明与低 alpha 区域），再做缩放；alpha 作为独立通道缩放。
     这样边缘像素的颜色始终是金属本色，缩放插值也不会拉进黑色。
     """
-    import numpy as np
-
     a = np.asarray(img, dtype=np.float64)
     alpha = a[:, :, 3]
     rgb = a[:, :, :3]
@@ -916,52 +991,9 @@ def _draw_date_block(draw, cx, date_txt, jieqi_txt):
 
 def _draw_sub_seconds_hand(draw, cx, cy, angle, scale=None):
     """小秒针：上下等宽的极细直针，仅针尖收小锐角，上亮下暗与主针一致。"""
-    sc = SS if scale is None else scale
-    ux, uy = math.cos(angle), math.sin(angle)
-    vx, vy = -uy, ux
-    hw = 0.8 * sc
-    L = 20.5 * sc - hw   # 预留 hw 给末端圆弧，总长不变
-    T = 4.0 * sc
-    tail_hw = hw * 0.8
-
-    shoulder_l = (cx + ux * L - vx * hw, cy + uy * L - vy * hw)
-    shoulder_r = (cx + ux * L + vx * hw, cy + uy * L + vy * hw)
-    root_l = (cx - vx * hw, cy - vy * hw)
-    root_r = (cx + vx * hw, cy + vy * hw)
-    tip_center = (cx + ux * L, cy + uy * L)
-    tail_tip = (cx - ux * T, cy - uy * T)
-    tail_l = (cx - vx * tail_hw, cy - vy * tail_hw)
-    tail_r = (cx + vx * tail_hw, cy + vy * tail_hw)
-    mid_root = (cx, cy)
-
-    col_l = COL_HAND_LIGHT if vy <= 0 else COL_HAND_SHADE
-    col_r = COL_HAND_LIGHT if vy > 0 else COL_HAND_SHADE
-    fill_l = col_l + (255,) if len(col_l) == 3 else col_l
-    fill_r = col_r + (255,) if len(col_r) == 3 else col_r
-    edge_c = COL_HAND_EDGE + (255,) if len(COL_HAND_EDGE) == 3 else COL_HAND_EDGE
-
-    draw.polygon([root_l, shoulder_l, tip_center, mid_root], fill=fill_l)
-    draw.polygon([root_r, shoulder_r, tip_center, mid_root], fill=fill_r)
-    draw.pieslice(
-        [tip_center[0] - hw, tip_center[1] - hw, tip_center[0] + hw, tip_center[1] + hw],
-        math.degrees(angle) - 90, math.degrees(angle) + 90,
-        fill=fill_r,
-    )
-    draw.pieslice(
-        [tip_center[0] - hw, tip_center[1] - hw, tip_center[0] + hw, tip_center[1] + hw],
-        math.degrees(angle) + 90, math.degrees(angle) + 270,
-        fill=fill_l,
-    )
-    draw.polygon([tail_l, mid_root, tail_tip], fill=fill_l)
-    draw.polygon([tail_r, mid_root, tail_tip], fill=fill_r)
-
-    ew = max(1, int(0.22 * sc))
-    draw.line([root_l, shoulder_l], fill=edge_c, width=ew)
-    draw.line([root_r, shoulder_r], fill=edge_c, width=ew)
-    draw.arc(
-        [tip_center[0] - hw, tip_center[1] - hw, tip_center[0] + hw, tip_center[1] + hw],
-        math.degrees(angle) - 90, math.degrees(angle) + 90,
-        fill=edge_c, width=ew,
+    _draw_hand(
+        draw, cx, cy, angle, length=20.5, width=1.6, tail=4.0,
+        scale=scale, edge_width=0.22, tail_outline=False,
     )
 
 
@@ -973,8 +1005,6 @@ def flatten(face: Image.Image, key_rgb):
     _resize_premultiplied 已把边缘 RGB 向外蔓延为金属本色，因此这里直接保留
     金属色，仅把 alpha 极低的像素设为精确键色，避免任何暗边残留。
     """
-    import numpy as np
-
     a = np.array(face.convert("RGBA"), dtype=np.uint8, copy=True)
     rgb = a[:, :, :3]
     alpha = a[:, :, 3]
@@ -1046,6 +1076,12 @@ class DesktopClock:
         self.root = tk.Tk()
         self.root.title("桌面时钟")
 
+        global _UI_SCALE
+        self.scale = _detect_ui_scale(self.root)
+        _UI_SCALE = self.scale
+        self.fw = max(1, int(round(W * self.scale)))
+        self.fh = max(1, int(round(H * self.scale)))
+
         self.config = {
             "x": None,
             "y": None,
@@ -1058,7 +1094,7 @@ class DesktopClock:
 
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", self.config["topmost"])
-        self.root.geometry(f"{W}x{H}")
+        self.root.geometry(f"{self.fw}x{self.fh}")
         self.root.update()   # 先让 Tk 完整创建并落地原生窗口，再接管为分层窗口
 
         self._surface = None
@@ -1066,7 +1102,7 @@ class DesktopClock:
         self._photo = None
         self._last_key = None
         try:
-            self._surface = LayeredSurface(int(self.root.winfo_id()), W, H)
+            self._surface = LayeredSurface(int(self.root.winfo_id()), self.fw, self.fh)
         except Exception as e:
             print(f"分层窗口不可用，回退到色键透明: {e}")
             self.root.configure(bg=self.KEY_HEX)
@@ -1076,30 +1112,50 @@ class DesktopClock:
             except Exception:
                 pass
             self._canvas = tk.Canvas(
-                self.root, width=W, height=H, bg=self.KEY_HEX,
+                self.root, width=self.fw, height=self.fh, bg=self.KEY_HEX,
                 highlightthickness=0, bd=0,
             )
             self._canvas.pack()
         self._layered_ok = self._surface is not None
 
-        self.last_announced_key = None
+        start = datetime.now()
+        self.last_announced_key = (start.strftime("%Y-%m-%d"), start.hour)
         self.speak_lock = threading.Lock()
         self.voice_ok = self.detect_voice()
+        self._error_shown = False
         self._dragging = False
         self._offset_x = 0
         self._offset_y = 0
 
         self.build_menu()
         self.bind_events()
+        # Tk 回调（菜单、定时刷新、拖动）里抛出的异常默认只打印到 stderr，
+        # 打包成 GUI 后不可见且会中断 tick 调度；统一走日志 + 一次性提示。
+        self.root.report_callback_exception = self._on_callback_error
 
         self.position_window()
         self.redraw(force=True)
         self.tick()
 
+    def _on_callback_error(self, exc_type, exc_value, exc_tb):
+        detail = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        _write_error_log(exc_value, detail)
+        if self._error_shown:
+            return
+        self._error_shown = True
+        try:
+            text = (
+                "桌面时钟运行时出错。\n\n"
+                f"{exc_value}\n\n详细信息已写入日志：\n{ERROR_LOG_PATH}"
+            )
+            ctypes.windll.user32.MessageBoxW(0, text, "桌面时钟", 0x10)
+        except Exception:
+            pass
+
     # ------------------------------------------------------------ 绘制刷新
-    def redraw(self, force=False):
-        now = datetime.now()
-        cfg = {"chime": self.config.get("chime", True)}
+    def redraw(self, force=False, now=None):
+        if now is None:
+            now = datetime.now()
         key = (
             now.strftime("%Y-%m-%d"),
             now.hour,
@@ -1110,7 +1166,7 @@ class DesktopClock:
         if not force and key == self._last_key:
             return
         self._last_key = key
-        face = render_face(now, cfg)
+        face = render_face(now, self.scale)
         if self._layered_ok:
             self._surface.update(face, self.config.get("alpha", 1.0))
         else:
@@ -1122,21 +1178,30 @@ class DesktopClock:
                 self._canvas.create_image(0, 0, anchor="nw", image=self._photo, tags="face")
 
     def tick(self):
-        now = datetime.now()
-        self.redraw()
+        try:
+            now = datetime.now()
+            self.redraw(now=now)
 
-        # 整点报时（0~2 秒窗口，防卡顿漏报）
-        if self.config.get("chime", True) and now.minute == 0 and now.second <= 2:
-            hour_key = (now.strftime("%Y-%m-%d"), now.hour)
-            if self.last_announced_key != hour_key:
-                self.last_announced_key = hour_key
-                in_quiet = self.config.get("quiet_hours", True) and (
-                    now.hour >= 23 or now.hour < 7
-                )
-                if not in_quiet:
-                    self.announce(self.build_speech_text(now, is_hourly=True))
-
-        self.root.after(200, self.tick)
+            # 整点报时：按“本小时未播报”标记补报；系统睡眠/卡顿后
+            # 只要仍在本小时的前两分钟内，就不会因为错过第 0 秒而漏报。
+            if self.config.get("chime", True):
+                hour_key = (now.strftime("%Y-%m-%d"), now.hour)
+                if self.last_announced_key != hour_key and now.minute < 2:
+                    self.last_announced_key = hour_key
+                    in_quiet = self.config.get("quiet_hours", True) and (
+                        now.hour >= 23 or now.hour < 7
+                    )
+                    if not in_quiet:
+                        self.announce(self.build_speech_text(now, is_hourly=True))
+        except Exception:
+            # 即使某一帧渲染失败也要继续调度，避免时钟静默冻结；
+            # 异常按 Tk 回调的同一路径记录/提示。
+            try:
+                self._on_callback_error(*sys.exc_info())
+            except Exception:
+                pass
+        finally:
+            self.root.after(200, self.tick)
 
     # ------------------------------------------------------------ 位置与交互
     def position_window(self):
@@ -1144,10 +1209,13 @@ class DesktopClock:
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
         x, y = self.config.get("x"), self.config.get("y")
-        if x is None or y is None or not (-W // 2 <= x <= sw - 40 and 0 <= y <= sh - 40):
-            x = sw - W - 36
-            y = 36
-        self.root.geometry(f"{W}x{H}+{x}+{y}")
+        margin = max(1, int(round(36 * self.scale)))
+        if x is None or y is None or not (
+            -self.fw // 2 <= x <= sw - 40 and 0 <= y <= sh - 40
+        ):
+            x = sw - self.fw - margin
+            y = margin
+        self.root.geometry(f"{self.fw}x{self.fh}+{x}+{y}")
         self.root.update_idletasks()
 
     def bind_events(self):
@@ -1235,12 +1303,17 @@ class DesktopClock:
     @staticmethod
     def detect_voice() -> bool:
         """检测系统是否有可用的 TTS 语音包。"""
+        initialized = False
         try:
             pythoncom.CoInitialize()
+            initialized = True
             sp = win32com.client.Dispatch("SAPI.SpVoice")
             return sp.GetVoices().Count > 0
         except Exception:
             return False
+        finally:
+            if initialized:
+                pythoncom.CoUninitialize()
 
     def announce(self, text: str):
         """有语音包就说话，没有就敲钟。"""
@@ -1311,14 +1384,39 @@ class DesktopClock:
 
     # ------------------------------------------------------------ 配置
     def load_config(self):
-        if os.path.exists(CONFIG_PATH):
-            try:
-                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if isinstance(data, dict):
-                    self.config.update(data)
-            except Exception:
-                pass
+        if not os.path.exists(CONFIG_PATH):
+            return
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+
+        def is_int(v):
+            return isinstance(v, int) and not isinstance(v, bool)
+
+        def is_bool(v):
+            return isinstance(v, bool)
+
+        for key, validator in (
+            ("topmost", is_bool),
+            ("chime", is_bool),
+            ("quiet_hours", is_bool),
+        ):
+            if validator(data.get(key)):
+                self.config[key] = data[key]
+
+        if "x" in data and (data["x"] is None or is_int(data["x"])):
+            self.config["x"] = data["x"]
+        if "y" in data and (data["y"] is None or is_int(data["y"])):
+            self.config["y"] = data["y"]
+
+        alpha = data.get("alpha")
+        if isinstance(alpha, (int, float)) and not isinstance(alpha, bool):
+            if math.isfinite(alpha):
+                self.config["alpha"] = max(0.0, min(1.0, float(alpha)))
 
     def save_config(self):
         try:
@@ -1344,20 +1442,24 @@ def main():
     parser.add_argument("--chime", type=int, default=1, help="预览时报时状态 0/1")
     args = parser.parse_args()
 
-    if args.render:
-        now = datetime.now()
-        if args.at:
-            h, m, s = (int(x) for x in args.at.split(":"))
-            now = now.replace(hour=h, minute=m, second=s, microsecond=0)
-        face = render_face(now, {"chime": bool(args.chime)})
-        # 预览图用与桌面相近的蓝色底，便于直接查看平滑透明轮廓
-        preview = Image.new("RGBA", face.size, (135, 173, 207, 255))
-        preview.alpha_composite(face)
-        preview.convert("RGB").save(args.render)
-        print(f"已输出预览: {args.render}")
-        return
+    try:
+        if args.render:
+            now = datetime.now()
+            if args.at:
+                h, m, s = (int(x) for x in args.at.split(":"))
+                now = now.replace(hour=h, minute=m, second=s, microsecond=0)
+            face = render_face(now, 1.0)
+            # 预览图用与桌面相近的蓝色底，便于直接查看平滑透明轮廓
+            preview = Image.new("RGBA", face.size, (135, 173, 207, 255))
+            preview.alpha_composite(face)
+            preview.convert("RGB").save(args.render)
+            print(f"已输出预览: {args.render}")
+            return
 
-    DesktopClock().run()
+        DesktopClock().run()
+    except Exception as e:
+        report_fatal_error(e)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
