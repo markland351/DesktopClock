@@ -905,7 +905,10 @@ def _draw_date_block(draw, cx, date_txt, jieqi_txt):
     block_center_y = (CY - 50 + DIAL_R * 0.1) * SS
 
     date_center = (cx, block_center_y - line_gap / 2.0)
-    jieqi_center = (cx, block_center_y + line_gap / 2.0)
+    # “下一个节气…”整行向下移动其字形高度的 1/3
+    jieqi_bbox = draw.textbbox((0, 0), jieqi_txt, font=jieqi_font, anchor="ls")
+    jieqi_h = jieqi_bbox[3] - jieqi_bbox[1]
+    jieqi_center = (cx, block_center_y + line_gap / 2.0 + jieqi_h / 3.0)
 
     spaced_text_centered(draw, date_center, date_txt, date_font, (48, 48, 52, 255), spacing=date_spacing)
     spaced_text_centered(draw, jieqi_center, jieqi_txt, jieqi_font, (150, 120, 46, 255), spacing=jieqi_spacing)
