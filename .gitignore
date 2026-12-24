@@ -1,0 +1,7 @@
+# 缓存
+__pycache__/
+*.pyc
+
+# 构建产物
+build/
+dist/

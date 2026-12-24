@@ -1,0 +1,12 @@
+{
+  "dial_r": 140.0,
+  "case_r": 155.5,
+  "ss": 4,
+  "crown_left_logical": 149.203125,
+  "crown_top_logical": -26.122448979591837,
+  "crown_w_logical": 25.306122448979593,
+  "crown_h_logical": 52.244897959183675,
+  "crown_w": 101,
+  "crown_h": 209,
+  "ring_size": 1244
+}
