@@ -24,7 +24,7 @@ from datetime import date, datetime, timedelta
 import numpy as np
 import pythoncom
 import win32com.client
-from PIL import Image, ImageDraw, ImageFont, ImageTk
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageTk
 
 try:
     import winsound
@@ -304,6 +304,16 @@ def _polish_case_ring(ring: Image.Image) -> Image.Image:
     alpha = arr[:, :, 3].copy()
     rgb = arr[:, :, :3].copy()
 
+    # 0) 金色校准：以 sam.jpg 表壳金色分布为目标做分位映射，
+    #    把素材偏灰暗的金色提亮、加饱和成照片中明亮的暖黄 K 金
+    grade_knots = (
+        ((0, 118, 158, 196, 223, 236, 255), (0, 143, 191, 226, 239, 246, 255)),
+        ((0, 93, 133, 164, 189, 213, 255), (0, 109, 158, 185, 209, 223, 255)),
+        ((0, 61, 85, 115, 145, 169, 255), (0, 50, 89, 121, 161, 183, 255)),
+    )
+    for ch, (src, dst) in enumerate(grade_knots):
+        rgb[:, :, ch] = np.interp(rgb[:, :, ch], src, dst)
+
     # 1) 几何正圆外边界 + 亚像素羽化，消除照片抠图残留的毛边
     r_out = CASE_R * SS
     alpha *= np.clip((r_out + 0.4 - r) / 1.4, 0.0, 1.0)
@@ -542,11 +552,11 @@ def _render_static() -> Image.Image:
         img.alpha_composite(bezel)
         d = ImageDraw.Draw(img)
 
-    # 3. 银白表盘（中心略亮、边缘微暗的径向渐变）
+    # 3. 银白表盘（中性冷白，中心略亮、边缘微暗的径向渐变，贴合照片观感）
     dial = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     dd = ImageDraw.Draw(dial)
-    c_center = (250, 249, 245)
-    c_edge = (232, 231, 225)
+    c_center = (251, 251, 252)
+    c_edge = (233, 234, 236)
     rings = 90
     for k in range(rings, 0, -1):
         f = k / rings
@@ -578,24 +588,42 @@ def _render_static() -> Image.Image:
     # 5. 瘦长阿拉伯数字（12 / 2 / 4 / 8 / 10）
     num_font = font("num", 33, "Light SemiCondensed")
     r_num = 108 * SS
-    for h in (12, 2, 4, 8, 10):
-        ang = math.radians(h * 30 - 90)
-        pos = (cx + r_num * math.cos(ang), cy + r_num * math.sin(ang))
-        spaced_text_centered(d, pos, str(h), num_font, ink, spacing=0)
-
-    # 6. 其余整点细长条形时标（1 / 3 / 5 / 7 / 9 / 11；6 点位留给小秒盘）
+    bar_geo = []
     for h in (1, 3, 5, 7, 9, 11):
         ang = math.radians(h * 30 - 90)
         ux, uy = math.cos(ang), math.sin(ang)
         vx, vy = -uy, ux
         r1, r2 = 102.0 * SS, 118.0 * SS
         hw = 1.25 * SS
-        pts = [
+        bar_geo.append([
             (cx + r1 * ux - hw * vx, cy + r1 * uy - hw * vy),
             (cx + r2 * ux - hw * vx, cy + r2 * uy - hw * vy),
             (cx + r2 * ux + hw * vx, cy + r2 * uy + hw * vy),
             (cx + r1 * ux + hw * vx, cy + r1 * uy + hw * vy),
-        ]
+        ])
+
+    # 数字与时标的立体感：先在右下方叠一层柔和投影，再绘制本体，呈现微凸起的浮印效果
+    emboss = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    ed = ImageDraw.Draw(emboss)
+    shadow_fill = (64, 62, 58, 125)
+    sdx, sdy = 0.55 * SS, 0.70 * SS
+    for h in (12, 2, 4, 8, 10):
+        ang = math.radians(h * 30 - 90)
+        pos = (cx + r_num * math.cos(ang) + sdx, cy + r_num * math.sin(ang) + sdy)
+        spaced_text_centered(ed, pos, str(h), num_font, shadow_fill, spacing=0)
+    for pts in bar_geo:
+        ed.polygon([(x + sdx, y + sdy) for x, y in pts], fill=shadow_fill)
+    emboss = emboss.filter(ImageFilter.GaussianBlur(radius=0.45 * SS))
+    img.alpha_composite(emboss)
+    d = ImageDraw.Draw(img)
+
+    for h in (12, 2, 4, 8, 10):
+        ang = math.radians(h * 30 - 90)
+        pos = (cx + r_num * math.cos(ang), cy + r_num * math.sin(ang))
+        spaced_text_centered(d, pos, str(h), num_font, ink, spacing=0)
+
+    # 6. 其余整点细长条形时标（1 / 3 / 5 / 7 / 9 / 11；6 点位留给小秒盘）
+    for pts in bar_geo:
         d.polygon(pts, fill=ink)
 
     # 7. 六点位小秒盘（微凹银白底 + 细刻度）
@@ -609,21 +637,21 @@ def _render_static() -> Image.Image:
         f = k / 40.0
         r = sub_r * f
         t = f ** 1.8
-        rr = int(251 + (238 - 251) * t)
-        gg = int(250 + (237 - 250) * t)
-        bb = int(246 + (233 - 246) * t)
+        rr = int(252 + (238 - 252) * t)
+        gg = int(252 + (239 - 252) * t)
+        bb = int(253 + (241 - 253) * t)
         sd.ellipse([sub_cx - r, sub_cy - r, sub_cx + r, sub_cy + r], fill=(rr, gg, bb, 255))
     img.alpha_composite(sub_bg)
     d = ImageDraw.Draw(img)
 
     d.ellipse(
         [sub_cx - sub_r, sub_cy - sub_r, sub_cx + sub_r, sub_cy + sub_r],
-        outline=(192, 191, 186, 255), width=max(1, int(0.9 * SS)),
+        outline=(192, 193, 195, 255), width=max(1, int(0.9 * SS)),
     )
     inner_hi = sub_r - 1.6 * SS
     d.ellipse(
         [sub_cx - inner_hi, sub_cy - inner_hi, sub_cx + inner_hi, sub_cy + inner_hi],
-        outline=(252, 251, 248, 255), width=max(1, int(0.6 * SS)),
+        outline=(253, 253, 254, 255), width=max(1, int(0.6 * SS)),
     )
 
     for s in range(60):
@@ -729,94 +757,178 @@ def _draw_crown(img: Image.Image, cx: float, cy: float, r_case: float):
 
 
 # ---------------------------------------------------------------- 指针绘制
-COL_HAND_LIGHT = (235, 210, 140)     # 指针受光面（朝上一侧，高光亮金）
-COL_HAND_SHADE = (150, 118, 48)      # 指针背光面（朝下一侧，暗金阴影）
-COL_HAND_EDGE = (104, 80, 28)        # 指针描边（深金色轮廓）
+COL_HAND_LIGHT = (245, 224, 172)     # 指针受光面（明亮香槟金，取自实物照片）
+COL_HAND_SHADE = (150, 124, 70)      # 指针背光面（朝下一侧，暗金阴影）
+COL_HAND_HIGHLIGHT = (255, 248, 228) # 正对上方光源时的镜面高光
+COL_HAND_EDGE = (108, 84, 40)        # 阴影侧窄边（深金色轮廓）
 
 
-def _draw_hand(draw, cx, cy, angle, length, width, tail=10.0, scale=None,
-               edge_width=0.3, tail_outline=True):
-    """绘制 NOMOS 直针：上下等宽的恒定宽度针身，末端做圆弧收尾（不收尖角）。
+_GOLD_LUT = None
 
-    还原实物指针特征：针身从根部到针尖宽度保持恒定（不是线性收窄的三角形），
-    末端用半圆弧收尾，光滑圆润不露尖角；光照固定从正上方（世界坐标 -Y 方向）
-    照射，指针表面朝上的一半画受光高光色，朝下的一半画背光阴影色，分界线
-    沿指针长轴，与指针自身朝向无关，和真实弧面指针在固定光源下的视觉效果一致。
+
+def _gold_lut():
+    """构建 256 级金属金色查找表（float32，形状 (256, 3)），避免每帧重复插值。"""
+    global _GOLD_LUT
+    if _GOLD_LUT is None:
+        t = np.linspace(0.0, 1.0, 256, dtype=np.float32)
+        c_shadow = np.array(COL_HAND_SHADE, dtype=np.float32)
+        c_light = np.array(COL_HAND_LIGHT, dtype=np.float32)
+        c_spec = np.array(COL_HAND_HIGHLIGHT, dtype=np.float32)
+        f1 = np.clip(t / 0.72, 0.0, 1.0)[:, None]
+        f2 = np.clip((t - 0.72) / 0.28, 0.0, 1.0)[:, None]
+        _GOLD_LUT = np.where(
+            (t < 0.72)[:, None],
+            c_shadow + (c_light - c_shadow) * f1,
+            c_light + (c_spec - c_light) * f2,
+        ).astype(np.float32)
+    return _GOLD_LUT
+
+
+def _gold_ramp(t):
+    """把受光强度 t∈[0,1] 映射为金属金色 RGB 数组（形状 (..., 3)，float32）。
+
+    t 越小越接近背光暗金，中段过渡到受光亮金，接近 1 时带一点镜面高光。
+    """
+    lut = _gold_lut()
+    idx = np.clip(t * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    return lut[idx]
+
+
+def _draw_hand(canvas: Image.Image, cx, cy, angle, length, width, tail=10.0, scale=None,
+               edge_width=0.26, tail_outline=True):
+    """绘制 NOMOS 式直针：粗细一致（等宽直身 + 圆弧收尾），形状对照 sam.jpg。
+
+    光照效果对照 sam.jpg 实物照片：表盘正上方（屏幕外、世界坐标 -Y 方向）有一个
+    固定光源。
+      * 横向截面：朝向世界上方的半边受光，从镜面高光过渡到亮金；朝向下的半边
+        落入阴影并保留一条窄的深金边；
+      * 沿针身方向：越靠上（dy<0）越明亮、越靠下（dy>0）越暗。
+    明暗全部按世界坐标计算，因此指针转动时朝上的部分始终发亮、朝下的部分始终
+    处于阴影中。
     参数:
-      length: 针尖到中心的长度（逻辑像素，不含末端圆弧凸出的部分）
+      canvas: RGBA 画布（动态层），指针按 alpha 直接合成到上面
+      length: 针尖到中心的长度（逻辑像素）
       width:  针身恒定宽度（逻辑像素）
       tail:   穿过中心向反方向伸出的尾翼长度（逻辑像素）
-      scale:  绘制倍率，默认 SS（超采样底图）；动态层用 1
-      edge_width: 针身边缘描边宽度（逻辑像素）
-      tail_outline: 是否给尾翼画描边（小秒针不需要）
+      scale:  绘制倍率，默认 SS（超采样画布）
+      edge_width: 阴影窄边宽度（逻辑像素）
+      tail_outline: 是否给尾翼画阴影窄边（小秒针不需要）
     """
     sc = SS if scale is None else scale
     ux, uy = math.cos(angle), math.sin(angle)
     vx, vy = -uy, ux
     hw = width * sc / 2.0
-    L = length * sc - hw   # 直身部分长度，预留 hw 给末端圆弧，使总长不变
+    L = length * sc - hw        # 尖端圆心位置，保证总长仍为 length
     T = tail * sc
-    tail_hw = hw * 0.8
+    tail_hw = hw * 0.78
+    ew = max(1.0, edge_width * sc)
+    span = max(1.0, length * sc)
 
-    shoulder_l = (cx + ux * L - vx * hw, cy + uy * L - vy * hw)
-    shoulder_r = (cx + ux * L + vx * hw, cy + uy * L + vy * hw)
-    root_l = (cx - vx * hw, cy - vy * hw)
-    root_r = (cx + vx * hw, cy + vy * hw)
-    tip_center = (cx + ux * L, cy + uy * L)
-    tail_tip = (cx - ux * T, cy - uy * T)
-    tail_l = (cx - vx * tail_hw, cy - vy * tail_hw)
-    tail_r = (cx + vx * tail_hw, cy + vy * tail_hw)
-
-    # 按法线方向 v=(vx, vy) 的竖直分量判断哪一侧朝上：vy < 0 的一侧在世界坐标里更靠上
-    if vy <= 0:
-        up_l, up_r = True, False
-    else:
-        up_l, up_r = False, True
-    col_l = COL_HAND_LIGHT if up_l else COL_HAND_SHADE
-    col_r = COL_HAND_LIGHT if up_r else COL_HAND_SHADE
-    # 画布可能是 RGB 或 RGBA，填充色按需补 alpha
-    fill_l = col_l + (255,) if len(col_l) == 3 else col_l
-    fill_r = col_r + (255,) if len(col_r) == 3 else col_r
-    edge_c = COL_HAND_EDGE + (255,) if len(COL_HAND_EDGE) == 3 else COL_HAND_EDGE
-
-    # 1. 针身主体：用“中心线切半”的方式分别画左右两个四边形，形成沿长轴的明暗分界
-    mid_root = (cx, cy)
-    draw.polygon([root_l, shoulder_l, tip_center, mid_root], fill=fill_l)
-    draw.polygon([root_r, shoulder_r, tip_center, mid_root], fill=fill_r)
-
-    # 2. 末端圆弧收尾：左右各画一个半圆（各自对应明暗色），拼成完整圆头
-    draw.pieslice(
-        [tip_center[0] - hw, tip_center[1] - hw, tip_center[0] + hw, tip_center[1] + hw],
-        math.degrees(angle) - 90, math.degrees(angle) + 90,
-        fill=fill_r,
+    # 只光栅化指针所在的包围盒，避免整幅 4x 画布做浮点运算
+    corners = (
+        (-T, -hw), (-T, hw), (L + hw, -hw), (L + hw, hw),
     )
-    draw.pieslice(
-        [tip_center[0] - hw, tip_center[1] - hw, tip_center[0] + hw, tip_center[1] + hw],
-        math.degrees(angle) + 90, math.degrees(angle) + 270,
-        fill=fill_l,
-    )
+    xs = [cx + a * ux + b * vx for a, b in corners]
+    ys = [cy + a * uy + b * vy for a, b in corners]
+    x0 = max(0, int(math.floor(min(xs))) - 1)
+    y0 = max(0, int(math.floor(min(ys))) - 1)
+    x1 = min(canvas.width, int(math.ceil(max(xs))) + 1)
+    y1 = min(canvas.height, int(math.ceil(max(ys))) + 1)
+    if x1 <= x0 or y1 <= y0:
+        return
 
-    # 3. 尾翼：同样按上亮下暗分色
-    draw.polygon([tail_l, mid_root, tail_tip], fill=fill_l)
-    draw.polygon([tail_r, mid_root, tail_tip], fill=fill_r)
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    dx = (xx - cx).astype(np.float32)
+    dy = (yy - cy).astype(np.float32)
+    # 指针局部坐标：a 沿针身方向，b 沿法线方向（画布像素）
+    a = dx * ux + dy * uy
+    b = dx * vx + dy * vy
+    absb = np.abs(b)
 
-    # 4. 轮廓细描边，勾出直针+圆头的清晰边界
-    ew = max(1, int(edge_width * sc))
-    draw.line([root_l, shoulder_l], fill=edge_c, width=ew)
-    draw.line([root_r, shoulder_r], fill=edge_c, width=ew)
-    draw.arc(
-        [tip_center[0] - hw, tip_center[1] - hw, tip_center[0] + hw, tip_center[1] + hw],
-        math.degrees(angle) - 90, math.degrees(angle) + 90,
-        fill=edge_c, width=ew,
-    )
+    # 针身：a∈[0, L] 等宽矩形 + 针尖半圆（半径 hw），整根指针粗细一致
+    a_clamp = np.clip(a, 0.0, L)
+    dist = np.sqrt((a - a_clamp) * (a - a_clamp) + b * b)
+    inside_body = (a >= 0.0) & (dist <= hw)
+    inner_body = (a >= 0.0) & (np.sqrt((a - a_clamp) * (a - a_clamp) + b * b) <= hw - ew)
+
+    # 尾翼：顶点 (0, ±tail_hw) 与 (-T, 0) 组成的三角形
+    tri_w = tail_hw * (a + T) / T
+    inside_tail = (a <= 0.0) & (a >= -T) & (absb <= tri_w)
     if tail_outline:
-        draw.line([tail_l, tail_tip], fill=edge_c, width=max(1, int(0.28 * sc)))
-        draw.line([tail_r, tail_tip], fill=edge_c, width=max(1, int(0.28 * sc)))
+        ti_hw = max(0.5, tail_hw - ew)
+        Ti = max(1.0, T - ew * 1.2)
+        inside_tail_inner = (
+            (a <= 0.0) & (a >= -Ti) & (absb <= ti_hw * (a + Ti) / Ti)
+        )
+    else:
+        inside_tail_inner = inside_tail
+
+    inside = inside_body | inside_tail
+    if not inside.any():
+        return
+    interior = inner_body | inside_tail_inner
+    edge = inside & ~interior
+
+    # 固定顶光：p 沿世界竖直方向（上亮下暗），q 为针身横向朝上侧反光
+    p = np.clip(-dy / span, -1.0, 1.0)
+    q = np.clip(-vy * b / hw, -1.0, 1.0) if hw > 0 else 0.0
+    t = np.clip(0.55 + 0.32 * p + 0.55 * q, 0.0, 1.0)
+    col = _gold_ramp(t)
+
+    # 阴影窄边：背光侧为深金暗边，受光侧过渡为高光，指针整体朝下时同步压暗
+    qe = -vy * np.sign(b)
+    pe = np.clip(0.9 + 1.0 * p, 0.0, 1.0)
+    fe = (np.clip(0.5 + 0.5 * qe, 0.0, 1.0) ** 1.4) * pe
+    c_edge = np.array(COL_HAND_EDGE, dtype=np.float32)
+    c_spec = np.array(COL_HAND_HIGHLIGHT, dtype=np.float32)
+    edge_col = c_edge + (c_spec - c_edge) * fe[..., None]
+    col = np.where(edge[..., None], edge_col, col)
+
+    rgba = np.empty((y1 - y0, x1 - x0, 4), dtype=np.uint8)
+    rgba[..., :3] = np.clip(col + 0.5, 0.0, 255.0).astype(np.uint8)
+    rgba[..., 3] = np.where(inside, 255, 0).astype(np.uint8)
+    canvas.alpha_composite(Image.fromarray(rgba, "RGBA"), (x0, y0))
 
 
-# 时针：略宽略短；分针：细长；均为上下等宽、仅针尖收锐角的直针
-_HOUR_HAND_WIDTH = 4.2
-_MINUTE_HAND_WIDTH = 3.0
+def _draw_lit_disc(canvas: Image.Image, cx, cy, r, edge_width=0.0,
+                   edge_color=None, strength=0.42):
+    """按同一顶光方向绘制金色的圆形轴帽（上亮下暗的金属渐变 + 可选窄描边）。"""
+    x0 = max(0, int(math.floor(cx - r)) - 1)
+    y0 = max(0, int(math.floor(cy - r)) - 1)
+    x1 = min(canvas.width, int(math.ceil(cx + r)) + 1)
+    y1 = min(canvas.height, int(math.ceil(cy + r)) + 1)
+    if x1 <= x0 or y1 <= y0:
+        return
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    dx = (xx - cx).astype(np.float32)
+    dy = (yy - cy).astype(np.float32)
+    dist = np.hypot(dx, dy)
+    inside = dist <= r
+    if not inside.any():
+        return
+    if edge_width > 0:
+        inner = dist <= max(0.0, r - edge_width)
+    else:
+        inner = inside
+
+    t = np.clip(0.5 - strength * np.clip(dy / max(r, 1.0), -1.0, 1.0), 0.0, 1.0)
+    col = _gold_ramp(t)
+    if edge_width > 0 and edge_color is not None:
+        col = np.where(
+            (inside & ~inner)[..., None],
+            np.array(edge_color, dtype=np.float32),
+            col,
+        )
+
+    rgba = np.empty((y1 - y0, x1 - x0, 4), dtype=np.uint8)
+    rgba[..., :3] = np.clip(col + 0.5, 0.0, 255.0).astype(np.uint8)
+    rgba[..., 3] = np.where(inside, 255, 0).astype(np.uint8)
+    canvas.alpha_composite(Image.fromarray(rgba, "RGBA"), (x0, y0))
+
+
+# 时针：略宽略短；分针：细长；均为等宽直身 + 圆头的直针
+_HOUR_HAND_WIDTH = 3.8
+_MINUTE_HAND_WIDTH = 2.8
 
 
 def render_face(now: datetime, scale: float = None) -> Image.Image:
@@ -851,8 +963,7 @@ def render_face(now: datetime, scale: float = None) -> Image.Image:
     oy1 = min(H, int(CY) + pad)
     bw, bh = ox1 - ox0, oy1 - oy0
 
-    dyn = Image.new("RGBA", (bw * SS, bh * SS), (0, 0, 0, 0))
-    d = ImageDraw.Draw(dyn)
+    hands = Image.new("RGBA", (bw * SS, bh * SS), (0, 0, 0, 0))
     cx = CX * SS - ox0 * SS
     cy = CY * SS - oy0 * SS
 
@@ -865,17 +976,17 @@ def render_face(now: datetime, scale: float = None) -> Image.Image:
     a_min = math.radians(min_val * 6.0 - 90.0)
     a_sec = math.radians(sec_val * 6.0 - 90.0)
 
-    # 主指针：时针在下、分针在上（均匀细长直针）
-    _draw_hand(d, cx, cy, a_hour, 78.0, _HOUR_HAND_WIDTH)
-    _draw_hand(d, cx, cy, a_min, 116.0, _MINUTE_HAND_WIDTH)
+    # 主指针：时针在下、分针在上（剑形细针，按固定顶光实时计算明暗）
+    _draw_hand(hands, cx, cy, a_hour, 78.0, _HOUR_HAND_WIDTH)
+    _draw_hand(hands, cx, cy, a_min, 116.0, _MINUTE_HAND_WIDTH)
 
-    # 中心金色轴帽（与指针同色的均匀金色外圈 + 银色中心销）
+    # 中心金色轴帽（同样上亮下暗的金属外圈 + 银色中心销）
     r_hub = 5.6 * SS
-    d.ellipse(
-        [cx - r_hub, cy - r_hub, cx + r_hub, cy + r_hub],
-        fill=COL_HAND_LIGHT + (255,), outline=COL_HAND_EDGE + (255,),
-        width=max(1, int(0.6 * SS)),
+    _draw_lit_disc(
+        hands, cx, cy, r_hub, edge_width=max(1.0, 0.6 * SS),
+        edge_color=COL_HAND_EDGE, strength=0.55,
     )
+    d = ImageDraw.Draw(hands)
     r_pin = 2.2 * SS
     d.ellipse(
         [cx - r_pin, cy - r_pin, cx + r_pin, cy + r_pin],
@@ -883,28 +994,41 @@ def render_face(now: datetime, scale: float = None) -> Image.Image:
         width=max(1, int(0.5 * SS)),
     )
 
-    # 小秒盘指针（细长直针，末端圆润）
+    # 小秒盘指针（细长直针，末端收尖）
     sub_cx = cx
     sub_cy = (CY + 59) * SS - oy0 * SS
-    _draw_sub_seconds_hand(d, sub_cx, sub_cy, a_sec)
+    _draw_sub_seconds_hand(hands, sub_cx, sub_cy, a_sec)
     r_sh = 2.2 * SS
-    d.ellipse(
-        [sub_cx - r_sh, sub_cy - r_sh, sub_cx + r_sh, sub_cy + r_sh],
-        fill=COL_HAND_LIGHT + (255,),
-    )
+    _draw_lit_disc(hands, sub_cx, sub_cy, r_sh, strength=0.45)
+    d = ImageDraw.Draw(hands)
     r_sp = 0.75 * SS
     d.ellipse(
         [sub_cx - r_sp, sub_cy - r_sp, sub_cx + r_sp, sub_cy + r_sp],
         fill=(232, 233, 236, 255),
     )
 
+    # 表盘上的浅浅投影：光源在上方，阴影整体向下偏移并做轻微模糊
+    shadow_dy = max(1, int(round(2.4 * SS)))
+    sh_alpha = Image.new("L", hands.size, 0)
+    sh_alpha.paste(hands.getchannel("A"), (0, shadow_dy))
+    sh_alpha = sh_alpha.filter(ImageFilter.GaussianBlur(radius=1.2 * SS))
+    sh_alpha = sh_alpha.point(lambda v: int(v * 0.38))
+    dyn = Image.new("RGBA", hands.size, (46, 36, 20, 0))
+    dyn.putalpha(sh_alpha)
+    dyn.alpha_composite(hands)
+
     # 缩放动态层并按真实 alpha 合成到底图上（保留 RGBA 透明通道）。
-    # 指针是纯色硬边图形，用 BILINEAR 缩放即可，省下 LANCZOS 的开销。
+    # 用预乘 alpha 的 RGBa 模式配合 LANCZOS 缩小，让指针边缘更锐利干净，
+    # 同时避免直通 alpha 缩放时透明黑像素渗入边缘形成暗边。
     px0 = int(round(ox0 * scale))
     py0 = int(round(oy0 * scale))
     px1 = max(px0 + 1, int(round(ox1 * scale)))
     py1 = max(py0 + 1, int(round(oy1 * scale)))
-    dyn = dyn.resize((px1 - px0, py1 - py0), Image.BILINEAR)
+    dyn = (
+        dyn.convert("RGBa")
+        .resize((px1 - px0, py1 - py0), Image.LANCZOS)
+        .convert("RGBA")
+    )
     img.alpha_composite(dyn, (px0, py0))
     return img
 
@@ -989,10 +1113,10 @@ def _draw_date_block(draw, cx, date_txt, jieqi_txt):
     spaced_text_centered(draw, jieqi_center, jieqi_txt, jieqi_font, (150, 120, 46, 255), spacing=jieqi_spacing)
 
 
-def _draw_sub_seconds_hand(draw, cx, cy, angle, scale=None):
-    """小秒针：上下等宽的极细直针，仅针尖收小锐角，上亮下暗与主针一致。"""
+def _draw_sub_seconds_hand(canvas, cx, cy, angle, scale=None):
+    """小秒针：上下等宽的极细直针，仅针尖收小锐角，受光方式与主针一致。"""
     _draw_hand(
-        draw, cx, cy, angle, length=20.5, width=1.6, tail=4.0,
+        canvas, cx, cy, angle, length=20.5, width=1.5, tail=4.0,
         scale=scale, edge_width=0.22, tail_outline=False,
     )
 
