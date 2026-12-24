@@ -1,2 +1,0 @@
-pip install pyinstaller -i https://pypi.tuna.tsinghua.edu.cn/simple
-pyinstaller --noconsole --onefile --name="桌面时钟" desktop_clock.py
