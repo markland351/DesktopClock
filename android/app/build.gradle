@@ -1,0 +1,31 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.nomos.desktopclock'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.nomos.desktopclock'
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '1.0.0'
+        // 本机已有 36.1.0，显式指定可绕开对 35.0.0 的自动下载安装
+        buildToolsVersion = "36.1.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // 便于直接侧载安装：发布包同样使用调试签名
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
