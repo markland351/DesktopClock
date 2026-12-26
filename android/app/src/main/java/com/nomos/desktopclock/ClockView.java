@@ -172,6 +172,7 @@ public class ClockView extends View {
         canvas.saveLayer(offX, offY, offX + dialW, offY + dialH, layerPaint);
         canvas.translate(offX, offY);
 
+        dstRect.set(0f, 0f, dialW, dialH);
         canvas.drawBitmap(base, srcRect, dstRect, basePaint);
         canvas.drawBitmap(shadowBmp, OX0 * s, OY0 * s + 2.4f * s, shadowPaint);
         canvas.drawBitmap(handsBmp, OX0 * s, OY0 * s, handsPaint);
