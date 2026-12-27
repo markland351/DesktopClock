@@ -42,6 +42,9 @@ final class ClockRenderer {
     private final Typeface cjkTypeface;
     private Bitmap caseRing;
     private Bitmap crown;
+    private Bitmap metalLug;
+    private Bitmap bandLeft;
+    private Bitmap bandRight;
     private float crownLeft = 149.203125f;
     private float crownTop = -26.122448979591837f;
 
@@ -58,8 +61,16 @@ final class ClockRenderer {
             caseRing = BitmapFactory.decodeStream(is);
         } catch (Exception ignored) {
         }
-        try (InputStream is = assets.open("crown.png")) {
-            crown = BitmapFactory.decodeStream(is);
+        try (InputStream is = assets.open("metal_lug.png")) {
+            metalLug = BitmapFactory.decodeStream(is);
+        } catch (Exception ignored) {
+        }
+        try (InputStream is = assets.open("band_left.png")) {
+            bandLeft = BitmapFactory.decodeStream(is);
+        } catch (Exception ignored) {
+        }
+        try (InputStream is = assets.open("band_right.png")) {
+            bandRight = BitmapFactory.decodeStream(is);
         } catch (Exception ignored) {
         }
         try (InputStream is = assets.open("geometry.json")) {
@@ -163,6 +174,35 @@ final class ClockRenderer {
                     cy - caseRing.getHeight() / 2f, bmpPaint);
 
             canvas.restoreToCount(saveCount);
+        }
+
+        // 2. 添加手表带和金属接口（根据 Nomos 设计）
+        if (metalLug != null && bandLeft != null && bandRight != null) {
+            // 金属表耳（连接表壳与表带）
+            float lugWidth = metalLug.getWidth();
+            float lugHeight = metalLug.getHeight();
+
+            // 左侧表耳（精确对齐表壳边缘）
+            float lugX = cx - CASE_R * SS - lugWidth / 2f;
+            float lugY = cy - lugHeight / 2f;
+            canvas.drawBitmap(metalLug, lugX, lugY, bmpPaint);
+
+            // 右侧表耳（对称位置）
+            lugX = cx + CASE_R * SS - lugWidth / 2f;
+            canvas.drawBitmap(metalLug, lugX, lugY, bmpPaint);
+
+            // 皮革表带（棕色，带缝线细节）
+            float bandWidth = bandLeft.getWidth();
+            float bandHeight = bandLeft.getHeight();
+
+            // 左侧表带（从表耳延伸）
+            float bandX = cx - CASE_R * SS - bandWidth / 2f - 45f;
+            float bandY = cy - bandHeight / 2f;
+            canvas.drawBitmap(bandLeft, bandX, bandY, bmpPaint);
+
+            // 右侧表带（对称延伸）
+            bandX = cx + CASE_R * SS - bandWidth / 2f + 45f;
+            canvas.drawBitmap(bandRight, bandX, bandY, bmpPaint);
         }
 
         // 2. 银白表盘：中心略亮、边缘微暗的径向渐变
