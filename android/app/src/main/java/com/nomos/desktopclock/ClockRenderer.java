@@ -7,9 +7,14 @@ import android.graphics.BitmapFactory;
 import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.DashPathEffect;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RadialGradient;
 import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 
 import org.json.JSONObject;
@@ -18,6 +23,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.util.Random;
 
 /**
  * 表盘静态底图渲染：移植自桌面版 desktop_clock.py 的 _render_static / _draw_date_block。
@@ -26,14 +32,28 @@ import java.time.LocalDate;
  * 1364x1280 的位图后，由 ClockView 缩放绘制到屏幕。
  */
 final class ClockRenderer {
-    // 视觉参数（逻辑像素），与桌面版保持一致
+    // 视觉参数（逻辑像素），与桌面版保持一致；H/CY 向上下扩展以容纳表带
     static final int W = 341;
-    static final int H = 320;
+    static final int H = 560;
     static final int SS = 4;
     static final float CX = 160f;
-    static final float CY = 160f;
+    static final float CY = 280f;
     static final float CASE_R = 155.5f;
     static final float DIAL_R = 140f;
+
+    // 表带与金属表耳几何（逻辑像素），参照 Tangente gold neomatik doré 官方图
+    // （nomos-glashuette.com，「Tangente gold neomatik doré」，深棕皮带 + 金质线状表耳）
+    private static final float STRAP_HALF = 84f;   // 表带半宽（带宽约 168，约为表壳直径 54%）
+    private static final float LUG_W = 15.5f;      // 金质线状表耳宽度
+    private static final float TIP_R = 30f;        // 带尾圆角半径
+    private static final float TIP_TOP_Y = 21f;    // 上带尾顶端（带尾翻在表耳之上）
+    private static final float TIP_BOT_Y = 112f;   // 上带尾翻折下缘（之下是背层带身）
+    private static final float LUG_END_Y = 82f;    // 上表耳顶端
+    private static final float LUG_UNDER_Y = 180f; // 上表耳伸入表壳之下（被表壳盖住）
+    private static final float BOT_BACK_Y0 = 400f; // 下背层带身起点（表壳下缘附近）
+    private static final float BOT_BACK_Y1 = 480f; // 下背层带身末端（被下带身盖住）
+    private static final float BOT_FRONT_Y = 440f; // 下带身翻折上缘
+    private static final float BOT_TIP_Y = 542f;   // 下带尾末端
 
     private static final int COL_INK = Color.rgb(38, 38, 42);
 
@@ -42,9 +62,6 @@ final class ClockRenderer {
     private final Typeface cjkTypeface;
     private Bitmap caseRing;
     private Bitmap crown;
-    private Bitmap metalLug;
-    private Bitmap bandLeft;
-    private Bitmap bandRight;
     private float crownLeft = 149.203125f;
     private float crownTop = -26.122448979591837f;
 
@@ -63,18 +80,6 @@ final class ClockRenderer {
         }
         try (InputStream is = assets.open("crown.png")) {
             crown = BitmapFactory.decodeStream(is);
-        } catch (Exception ignored) {
-        }
-        try (InputStream is = assets.open("metal_lug.png")) {
-            metalLug = BitmapFactory.decodeStream(is);
-        } catch (Exception ignored) {
-        }
-        try (InputStream is = assets.open("band_left.png")) {
-            bandLeft = BitmapFactory.decodeStream(is);
-        } catch (Exception ignored) {
-        }
-        try (InputStream is = assets.open("band_right.png")) {
-            bandRight = BitmapFactory.decodeStream(is);
         } catch (Exception ignored) {
         }
         try (InputStream is = assets.open("geometry.json")) {
@@ -166,6 +171,10 @@ final class ClockRenderer {
         Canvas canvas = new Canvas(img);
         Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
 
+        // 0. 表带与金质线状表耳（NOMOS Tangente 官方图：深棕皮带穿在两侧金色
+        //    线状表耳之间，上带尾翻在表耳上方、下带身从折角处向下延伸）
+        drawStrapAssembly(canvas, cx, cy, SS);
+
         // 1. 实物金壳（已由桌面版 _polish_case_ring 打磨并预生成在 assets 中）， clipped to perfect circle
         if (caseRing != null) {
             int saveCount = canvas.save();
@@ -178,35 +187,6 @@ final class ClockRenderer {
                     cy - caseRing.getHeight() / 2f, bmpPaint);
 
             canvas.restoreToCount(saveCount);
-        }
-
-        // 2. 添加手表带和金属接口（根据 Nomos 设计）
-        if (metalLug != null && bandLeft != null && bandRight != null) {
-            // 金属表耳（连接表壳与表带）
-            float lugWidth = metalLug.getWidth();
-            float lugHeight = metalLug.getHeight();
-
-            // 左侧表耳（精确对齐表壳边缘）
-            float lugX = cx - CASE_R * SS - lugWidth / 2f;
-            float lugY = cy - lugHeight / 2f;
-            canvas.drawBitmap(metalLug, lugX, lugY, bmpPaint);
-
-            // 右侧表耳（对称位置）
-            lugX = cx + CASE_R * SS - lugWidth / 2f;
-            canvas.drawBitmap(metalLug, lugX, lugY, bmpPaint);
-
-            // 皮革表带（棕色，带缝线细节）
-            float bandWidth = bandLeft.getWidth();
-            float bandHeight = bandLeft.getHeight();
-
-            // 左侧表带（从表耳延伸）
-            float bandX = cx - CASE_R * SS - bandWidth / 2f - 45f;
-            float bandY = cy - bandHeight / 2f;
-            canvas.drawBitmap(bandLeft, bandX, bandY, bmpPaint);
-
-            // 右侧表带（对称延伸）
-            bandX = cx + CASE_R * SS - bandWidth / 2f + 45f;
-            canvas.drawBitmap(bandRight, bandX, bandY, bmpPaint);
         }
 
         // 2. 银白表盘：中心略亮、边缘微暗的径向渐变
@@ -366,6 +346,175 @@ final class ClockRenderer {
             canvas.drawBitmap(crown, left, top, bmpPaint);
         }
         return img;
+    }
+
+    // ------------------------------------------------------------ 表带与金质线状表耳
+
+    /**
+     * 绘制表带总成（深棕皮革带 + 两侧金质线状表耳），参照
+     * Tangente gold neomatik doré 官方产品图：
+     * 上段是带尾（圆角、绕缘缝线），翻在表耳之上、表壳之前；
+     * 上带尾之下与下带身之上各有一段处于阴影中的背层带身；
+     * 两侧金质表耳竖直贴合带边、末端被金壳盖住。
+     * 全部画在金壳之前，与表壳重叠的部分由后续绘制的金壳盖住。
+     */
+    private void drawStrapAssembly(Canvas canvas, float cx, float cy, float ss) {
+        float half = STRAP_HALF * ss;
+        float left = cx - half;
+        float right = cx + half;
+
+        // -- 1. 背层带身（阴影中的带段，颜色更深） --
+        drawLeatherRect(canvas, left, right,
+                (TIP_BOT_Y - 22f) * ss, 158f * ss, ss, true);
+        drawLeatherRect(canvas, left, right,
+                BOT_BACK_Y0 * ss, BOT_BACK_Y1 * ss, ss, true);
+
+        // -- 2. 表壳投在带身上的柔和阴影（沿壳缘的环形渐变，只落在带身范围内） --
+        Path shadowClip = new Path();
+        shadowClip.addRect(left, 0f, right, 158f * ss, Path.Direction.CW);
+        shadowClip.addRect(left, BOT_BACK_Y0 * ss, right, H * ss, Path.Direction.CW);
+        int sc = canvas.save();
+        canvas.clipPath(shadowClip);
+        float rOut = (CASE_R + 17f) * ss;
+        Paint caseShadow = new Paint(Paint.ANTI_ALIAS_FLAG);
+        caseShadow.setShader(new RadialGradient(cx, cy, rOut,
+                new int[]{0x00000000, 0x6E000000, 0x00000000},
+                new float[]{(CASE_R - 1f) / (CASE_R + 17f), (CASE_R + 2.5f) / (CASE_R + 17f), 1f},
+                Shader.TileMode.CLAMP));
+        canvas.drawCircle(cx, cy, rOut, caseShadow);
+        canvas.restoreToCount(sc);
+
+        // -- 3. 上带尾（圆角带尾、绕缘缝线，翻在表耳与表壳之前） --
+        Path tipTop = roundedPath(left, TIP_TOP_Y * ss, right, TIP_BOT_Y * ss,
+                TIP_R * ss, TIP_R * ss, 0f, 0f);
+        drawLeatherShape(canvas, tipTop, cx, ss, true);
+        // 缝线：沿带尾轮廓内缩一圈的虚线
+        Paint stitch = stitchPaint(ss);
+        canvas.drawPath(roundedPath(left + 8f * ss, (TIP_TOP_Y + 8f) * ss,
+                right - 8f * ss, (TIP_BOT_Y - 6f) * ss,
+                (TIP_R - 8f) * ss, (TIP_R - 8f) * ss, 0f, 0f), stitch);
+        // 带尾翻折下缘投在背层带身上的阴影
+        Paint foldShadow = new Paint(Paint.ANTI_ALIAS_FLAG);
+        foldShadow.setShader(new LinearGradient(0f, TIP_BOT_Y * ss, 0f, (TIP_BOT_Y + 16f) * ss,
+                new int[]{0x8C000000, 0x00000000}, new float[]{0f, 1f}, Shader.TileMode.CLAMP));
+        canvas.drawRect(left, TIP_BOT_Y * ss, right, (TIP_BOT_Y + 16f) * ss, foldShadow);
+
+        // -- 4. 下带身（从折角处向下延伸的带尾，圆角 + 绕缘缝线） --
+        Path tipBot = roundedPath(left, BOT_FRONT_Y * ss, right, BOT_TIP_Y * ss,
+                0f, 0f, TIP_R * ss, TIP_R * ss);
+        canvas.save();
+        canvas.clipPath(tipBot);
+        drawLeatherShape(canvas, tipBot, cx, ss, true);
+        // 折角受光亮带 + 折痕
+        Paint foldHi = new Paint(Paint.ANTI_ALIAS_FLAG);
+        foldHi.setShader(new LinearGradient(0f, (BOT_FRONT_Y + 5f) * ss, 0f, (BOT_FRONT_Y + 20f) * ss,
+                new int[]{0x3CFFE8C8, 0x00FFE8C8}, new float[]{0f, 1f}, Shader.TileMode.CLAMP));
+        canvas.drawRect(left, (BOT_FRONT_Y + 5f) * ss, right, (BOT_FRONT_Y + 20f) * ss, foldHi);
+        canvas.restore();
+        // 折角上缘的窄暗折痕
+        Paint crease = new Paint(Paint.ANTI_ALIAS_FLAG);
+        crease.setShader(new LinearGradient(0f, (BOT_FRONT_Y + 1f) * ss, 0f, (BOT_FRONT_Y + 6f) * ss,
+                new int[]{0x5A000000, 0x00000000}, new float[]{0f, 1f}, Shader.TileMode.CLAMP));
+        canvas.drawRect(left, (BOT_FRONT_Y + 1f) * ss, right, (BOT_FRONT_Y + 6f) * ss, crease);
+        canvas.drawPath(roundedPath(left + 8f * ss, (BOT_FRONT_Y + 14f) * ss,
+                right - 8f * ss, (BOT_TIP_Y - 8f) * ss,
+                0f, 0f, (TIP_R - 8f) * ss, (TIP_R - 8f) * ss), stitch);
+
+        // -- 5. 金质线状表耳：带身两侧各一，末端伸入表壳之下由金壳盖住 --
+        drawLugBar(canvas, cx, ss, true, true);
+        drawLugBar(canvas, cx, ss, false, true);
+        drawLugBar(canvas, cx, ss, true, false);
+        drawLugBar(canvas, cx, ss, false, false);
+    }
+
+    /** 两侧金质表耳中的一根。isTop：上/下；isLeft：左/右。 */
+    private void drawLugBar(Canvas canvas, float cx, float ss, boolean isLeft, boolean isTop) {
+        float w = LUG_W * ss;
+        float x0 = isLeft ? cx - (STRAP_HALF + LUG_W) * ss : cx + STRAP_HALF * ss;
+        float y0 = (isTop ? LUG_END_Y : H - LUG_UNDER_Y) * ss;
+        float y1 = (isTop ? LUG_UNDER_Y : H - LUG_END_Y) * ss;
+
+        // 金属光泽：水平多段渐变，光从左上方来，右侧表耳镜像
+        int[] base = {0xFF8F6518, 0xFFE3BC60, 0xFFF4DE96, 0xFFC89A3E, 0xFF7A5514};
+        int[] colors = isLeft ? base : new int[]{base[4], base[3], base[2], base[1], base[0]};
+        Paint gold = new Paint(Paint.ANTI_ALIAS_FLAG);
+        gold.setShader(new LinearGradient(x0, 0f, x0 + w, 0f,
+                colors, new float[]{0f, 0.25f, 0.5f, 0.75f, 1f}, Shader.TileMode.CLAMP));
+        float r = 2.5f * ss;
+        float[] radii = isTop
+                ? new float[]{r, r, r, r, 0, 0, 0, 0}
+                : new float[]{0, 0, 0, 0, r, r, r, r};
+        RectF rect = new RectF(x0, y0, x0 + w, y1);
+        Path path = new Path();
+        path.addRoundRect(rect, radii, Path.Direction.CW);
+        canvas.drawPath(path, gold);
+        // 勾边 + 内侧穿带槽的暗线
+        Paint edge = strokePaint(0x4C000000, Math.max(1f, 0.8f * ss));
+        canvas.drawPath(path, edge);
+        float slotX = isLeft ? x0 + w - 1.6f * ss : x0 + 1.6f * ss;
+        canvas.drawLine(slotX, y0 + 4f * ss, slotX, y1 - 4f * ss,
+                strokePaint(0x5A000000, Math.max(1f, 1.2f * ss)));
+    }
+
+    /** 平矩形带身：皮革横向柱面渐变 + 细微皮纹。dark=true 时用背层深色。 */
+    private void drawLeatherRect(Canvas canvas, float left, float right,
+                                 float top, float bottom, float ss, boolean dark) {
+        RectF rect = new RectF(left, top, right, bottom);
+        Path path = new Path();
+        path.addRect(rect, Path.Direction.CW);
+        drawLeatherShape(canvas, path, (left + right) / 2f, ss, !dark);
+    }
+
+    /** 在给定形状内填充皮革材质（横向柱面渐变 + 皮纹），光从左上来。 */
+    private void drawLeatherShape(Canvas canvas, Path shape, float cx, float ss, boolean lit) {
+        RectF bounds = new RectF();
+        shape.computeBounds(bounds, true);
+        int[] cols = lit
+                ? new int[]{0xFF1B0E06, 0xFF3A2113, 0xFF523018, 0xFF4A2B15, 0xFF2A170C, 0xFF160B05}
+                : new int[]{0xFF150B05, 0xFF2A1810, 0xFF241409, 0xFF1A0E07, 0xFF120803};
+        float[] pos = lit
+                ? new float[]{0f, 0.18f, 0.42f, 0.62f, 0.85f, 1f}
+                : new float[]{0f, 0.3f, 0.55f, 0.8f, 1f};
+        Paint leather = new Paint(Paint.ANTI_ALIAS_FLAG);
+        leather.setShader(new LinearGradient(bounds.left, 0f, bounds.right, 0f,
+                cols, pos, Shader.TileMode.CLAMP));
+        int sc = canvas.save();
+        canvas.clipPath(shape);
+        canvas.drawRect(bounds, leather);
+
+        // 细微皮革纹理：低透明度的横向噪线
+        Random rnd = new Random(0x51C0C4L);
+        Paint grain = new Paint();
+        for (float yy = bounds.top; yy < bounds.bottom; yy += 2f * ss) {
+            if (rnd.nextInt(3) == 0) {
+                continue;
+            }
+            int a = 4 + rnd.nextInt(9);
+            grain.setColor(rnd.nextBoolean() ? Color.argb(a, 0, 0, 0) : Color.argb(a, 255, 226, 190));
+            canvas.drawRect(bounds.left, yy, bounds.right, yy + ss * 0.9f, grain);
+        }
+        canvas.restoreToCount(sc);
+    }
+
+    /** 带缘缝线画笔：浅棕蠟线、手工缝线般的虚线。 */
+    private static Paint stitchPaint(float ss) {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(1f, 1.9f * ss));
+        p.setColor(0xFFB98A55);
+        p.setPathEffect(new DashPathEffect(new float[]{4.2f * ss, 3.6f * ss}, 0f));
+        p.setStrokeCap(Paint.Cap.ROUND);
+        return p;
+    }
+
+    /** 四角半径分别指定的圆角矩形路径（顺序：左上、右上、右下、左下）。 */
+    private static Path roundedPath(float left, float top, float right, float bottom,
+                                    float rtl, float rtr, float rbr, float rbl) {
+        Path path = new Path();
+        path.addRoundRect(new RectF(left, top, right, bottom),
+                new float[]{rtl, rtl, rtr, rtr, rbr, rbr, rbl, rbl},
+                Path.Direction.CW);
+        return path;
     }
 
     private void drawDateBlock(Canvas canvas, float cx, String dateTxt, String jieqiTxt) {
