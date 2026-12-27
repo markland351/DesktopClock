@@ -151,11 +151,18 @@ final class ClockRenderer {
         Canvas canvas = new Canvas(img);
         Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
 
-        // 1. 实物金壳（已由桌面版 _polish_case_ring 打磨并预生成在 assets 中）
+        // 1. 实物金壳（已由桌面版 _polish_case_ring 打磨并预生成在 assets 中）， clipped to perfect circle
         if (caseRing != null) {
+            int saveCount = canvas.save();
+            Path clipPath = new Path();
+            clipPath.addCircle(cx, cy, CASE_R * SS, Path.Direction.CW);
+            canvas.clipPath(clipPath);
+
             canvas.drawBitmap(caseRing,
                     cx - caseRing.getWidth() / 2f,
                     cy - caseRing.getHeight() / 2f, bmpPaint);
+
+            canvas.restoreToCount(saveCount);
         }
 
         // 2. 银白表盘：中心略亮、边缘微暗的径向渐变
@@ -228,8 +235,8 @@ final class ClockRenderer {
         Bitmap emboss = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         Canvas ec = new Canvas(emboss);
         Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG);
-        shadow.setColor(Color.argb(125, 64, 62, 58));
-        shadow.setMaskFilter(new BlurMaskFilter(0.45f * SS, BlurMaskFilter.Blur.NORMAL));
+        shadow.setColor(Color.argb(80, 64, 62, 58));
+        shadow.setMaskFilter(new BlurMaskFilter(0.3f * SS, BlurMaskFilter.Blur.NORMAL));
         Paint textShadow = new Paint(shadow);
         textShadow.setTypeface(numTypeface);
         textShadow.setTextSize(numSize);
