@@ -17,11 +17,14 @@ import java.util.Arrays;
  * 对应桌面版 render_face() 的“静态底图 + 动态指针层 + 柔和投影”结构。
  */
 public class ClockView extends View {
-    /** 动态层局部区域（逻辑像素）：以表盘中心为中心，覆盖最长分针与小秒针。 */
-    private static final int PAD = 130;
-    private static final int OX0 = 30;
-    private static final int OY0 = 30;
+    /**
+     * 动态层局部区域（逻辑像素）：以表盘中心 (CX, CY) 为中心的 BOX 见方窗口。
+     * 表盘画布在加入表带后向下扩展为 H=560、CY=280，因此动态层必须以
+     * (CX, CY) 为中心重新定位，否则指针会画在窗口边缘之外（指针消失）。
+     */
     private static final int BOX = 260;
+    private static final int OX0 = (int) ClockRenderer.CX - BOX / 2;   // = 30
+    private static final int OY0 = (int) ClockRenderer.CY - BOX / 2;   // = 150
 
     public interface OnFrameListener {
         void onFrame(LocalDateTime now);

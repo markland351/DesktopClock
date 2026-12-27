@@ -420,7 +420,20 @@ final class ClockRenderer {
                 right - 8f * ss, (BOT_TIP_Y - 8f) * ss,
                 0f, 0f, (TIP_R - 8f) * ss, (TIP_R - 8f) * ss), stitch);
 
-        // -- 5. 金质线状表耳：带身两侧各一，末端伸入表壳之下由金壳盖住 --
+        // -- 5. 金质线状表耳：带身两侧各一，末端伸入表壳之下由金壳盖住；
+        //    表耳与皮带交叠处先铺一条柔和亮金过渡带，再画表耳，避免硬接缝
+        Paint seam = new Paint(Paint.ANTI_ALIAS_FLAG);
+        seam.setShader(new LinearGradient(
+                cx - (STRAP_HALF + 6f) * ss, 0f, cx - STRAP_HALF * ss, 0f,
+                new int[]{0x00B98F52, 0x66B98F52}, new float[]{0f, 1f}, Shader.TileMode.CLAMP));
+        canvas.drawRect(cx - (STRAP_HALF + 6f) * ss, (TIP_BOT_Y + 6f) * ss,
+                cx - STRAP_HALF * ss, LUG_UNDER_Y * ss, seam);
+        Paint seamR = new Paint(Paint.ANTI_ALIAS_FLAG);
+        seamR.setShader(new LinearGradient(
+                cx + STRAP_HALF * ss, 0f, cx + (STRAP_HALF + 6f) * ss, 0f,
+                new int[]{0x66B98F52, 0x00B98F52}, new float[]{0f, 1f}, Shader.TileMode.CLAMP));
+        canvas.drawRect(cx + STRAP_HALF * ss, (TIP_BOT_Y + 6f) * ss,
+                cx + (STRAP_HALF + 6f) * ss, LUG_UNDER_Y * ss, seamR);
         drawLugBar(canvas, cx, ss, true, true);
         drawLugBar(canvas, cx, ss, false, true);
         drawLugBar(canvas, cx, ss, true, false);
@@ -434,12 +447,21 @@ final class ClockRenderer {
         float y0 = (isTop ? LUG_END_Y : H - LUG_UNDER_Y) * ss;
         float y1 = (isTop ? LUG_UNDER_Y : H - LUG_END_Y) * ss;
 
-        // 金属光泽：水平多段渐变，光从左上方来，右侧表耳镜像
-        int[] base = {0xFF8F6518, 0xFFE3BC60, 0xFFF4DE96, 0xFFC89A3E, 0xFF7A5514};
-        int[] colors = isLeft ? base : new int[]{base[4], base[3], base[2], base[1], base[0]};
+        // 金属光泽：水平多段渐变，光从左上方来，右侧表耳镜像；
+        // 与 sam.jpg 对齐：外缘暗边 (43,28,25) → 暗金 → 中金 (170,131,66) →
+        // 高光 (248,220,180) → 暖金 (174,129,70)，向带身一侧过渡为柔和亮金
+        int[] base = {
+                0xFF2B1C19,   // 外缘暗边（贴近照片 (43,28,25)）
+                0xFF8F6A2C,   // 暗金过渡
+                0xFFAA8542,   // 中金（贴近照片 (170,131,66)）
+                0xFFF0D9A0,   // 高光（贴近照片 (248,220,180)）
+                0xFFC5A05C,   // 暖金（贴近照片 (174,129,70)）
+                0xFFB98F52,   // 向皮带过渡的柔和亮金
+        };
+        int[] colors = isLeft ? base : new int[]{base[5], base[4], base[3], base[2], base[1], base[0]};
         Paint gold = new Paint(Paint.ANTI_ALIAS_FLAG);
         gold.setShader(new LinearGradient(x0, 0f, x0 + w, 0f,
-                colors, new float[]{0f, 0.25f, 0.5f, 0.75f, 1f}, Shader.TileMode.CLAMP));
+                colors, new float[]{0f, 0.2f, 0.42f, 0.58f, 0.8f, 1f}, Shader.TileMode.CLAMP));
         float r = 2.5f * ss;
         float[] radii = isTop
                 ? new float[]{r, r, r, r, 0, 0, 0, 0}
@@ -469,9 +491,11 @@ final class ClockRenderer {
     private void drawLeatherShape(Canvas canvas, Path shape, float cx, float ss, boolean lit) {
         RectF bounds = new RectF();
         shape.computeBounds(bounds, true);
+        // 参照 sam.jpg（Tangente gold neomatik doré 实物）：皮带为中暖棕，
+        // 中心受光提亮，两侧向暗棕过渡，最外缘压暗汇入金色表耳
         int[] cols = lit
-                ? new int[]{0xFF1B0E06, 0xFF3A2113, 0xFF523018, 0xFF4A2B15, 0xFF2A170C, 0xFF160B05}
-                : new int[]{0xFF150B05, 0xFF2A1810, 0xFF241409, 0xFF1A0E07, 0xFF120803};
+                ? new int[]{0xFF241A15, 0xFF3E2B23, 0xFF5B433C, 0xFF534036, 0xFF3A2820, 0xFF20150F}
+                : new int[]{0xFF1A110C, 0xFF30211A, 0xFF3E2B23, 0xFF2C1D16, 0xFF170E09};
         float[] pos = lit
                 ? new float[]{0f, 0.18f, 0.42f, 0.62f, 0.85f, 1f}
                 : new float[]{0f, 0.3f, 0.55f, 0.8f, 1f};
