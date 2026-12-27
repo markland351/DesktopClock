@@ -61,6 +61,10 @@ final class ClockRenderer {
             caseRing = BitmapFactory.decodeStream(is);
         } catch (Exception ignored) {
         }
+        try (InputStream is = assets.open("crown.png")) {
+            crown = BitmapFactory.decodeStream(is);
+        } catch (Exception ignored) {
+        }
         try (InputStream is = assets.open("metal_lug.png")) {
             metalLug = BitmapFactory.decodeStream(is);
         } catch (Exception ignored) {
