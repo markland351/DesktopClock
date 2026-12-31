@@ -5,11 +5,19 @@ package com.nomos.desktopclock;
  *
  * 桌面版在 4x 超采样画布上按世界坐标计算顶光金属明暗，再用 LANCZOS 缩小。
  * 安卓版直接按显示分辨率做解析抗锯齿（SDF 覆盖率），保留同样的光照公式，
- * 配色改为 Omega Speedmaster Chronoscope 的镀铑银白指针（参照
- * omegawatches.com 32933435102001 产品图：针身近 RGB(253,250,249)，
- * 金属明暗为中性略冷灰，投影同步改为冷灰以匹配银白针身）。
+ * 配色参照 Omega Speedmaster Chronoscope 官方产品图（32933435102001）：
+ * 指针为蓝钢深蓝色（针身中位 RGB(0,91,160)，暗部约 (0,55,120)，
+ * 高光约 (119,153,197)）；中心轴帽为抛光钢银色（近 RGB(244,242,241)）。
  */
 final class HandsRenderer {
+    // 蓝钢指针查找表
+    private static final float[] BLUE_SHADE = {0f, 55f, 120f};
+    private static final float[] BLUE_LIGHT = {4f, 100f, 170f};
+    private static final float[] BLUE_SPEC = {130f, 166f, 206f};
+    private static final float[] BLUE_EDGE = {0f, 34f, 84f};
+    private static final float[][] BLUE = buildBlueLut();
+
+    // 银色轴帽查找表（中心帽抛光钢色）
     private static final float[] SHADE = {160f, 160f, 162f};
     private static final float[] LIGHT = {249f, 249f, 250f};
     private static final float[] SPEC = {255f, 255f, 254f};
@@ -17,6 +25,30 @@ final class HandsRenderer {
     private static final float[][] SILVER = buildSilverLut();
 
     private HandsRenderer() {
+    }
+
+    private static float[][] buildBlueLut() {
+        float[][] lut = new float[256][3];
+        for (int i = 0; i < 256; i++) {
+            float t = i / 255f;
+            if (t < 0.72f) {
+                float f = Math.min(1f, t / 0.72f);
+                for (int c = 0; c < 3; c++) {
+                    lut[i][c] = BLUE_SHADE[c] + (BLUE_LIGHT[c] - BLUE_SHADE[c]) * f;
+                }
+            } else {
+                float f = Math.min(1f, (t - 0.72f) / 0.28f);
+                for (int c = 0; c < 3; c++) {
+                    lut[i][c] = BLUE_LIGHT[c] + (BLUE_SPEC[c] - BLUE_LIGHT[c]) * f;
+                }
+            }
+        }
+        return lut;
+    }
+
+    private static int blueIndex(float t) {
+        int idx = (int) (t * 255f + 0.5f);
+        return idx < 0 ? 0 : Math.min(255, idx);
     }
 
     private static float[][] buildSilverLut() {
@@ -195,20 +227,20 @@ final class HandsRenderer {
                 float p = clamp(-dy / span, -1f, 1f);
                 float q = hw > 0f ? clamp(-vy * b / hw, -1f, 1f) : 0f;
                 float t = clamp(0.55f + 0.32f * p + 0.55f * q, 0f, 1f);
-                float[] silver = SILVER[silverIndex(t)];
-                float r = silver[0];
-                float g = silver[1];
-                float bl = silver[2];
+                float[] blue = BLUE[blueIndex(t)];
+                float r = blue[0];
+                float g = blue[1];
+                float bl = blue[2];
 
-                // 阴影窄边：背光侧为深银暗边，受光侧过渡为高光，指针整体朝下时同步压暗
+                // 阴影窄边：背光侧为深蓝暗边，受光侧过渡为蓝色高光，指针整体朝下时同步压暗
                 float wEdge = (covInside - covInner) / covInside;
                 if (wEdge > 0.001f) {
                     float qe = -vy * (b > 0f ? 1f : (b < 0f ? -1f : 0f));
                     float pe = clamp(0.9f + p, 0f, 1f);
                     float fe = (float) Math.pow(clamp(0.5f + 0.5f * qe, 0f, 1f), 1.4) * pe;
-                    float er = EDGE[0] + (SPEC[0] - EDGE[0]) * fe;
-                    float eg = EDGE[1] + (SPEC[1] - EDGE[1]) * fe;
-                    float eb = EDGE[2] + (SPEC[2] - EDGE[2]) * fe;
+                    float er = BLUE_EDGE[0] + (BLUE_SPEC[0] - BLUE_EDGE[0]) * fe;
+                    float eg = BLUE_EDGE[1] + (BLUE_SPEC[1] - BLUE_EDGE[1]) * fe;
+                    float eb = BLUE_EDGE[2] + (BLUE_SPEC[2] - BLUE_EDGE[2]) * fe;
                     r = r * (1f - wEdge) + er * wEdge;
                     g = g * (1f - wEdge) + eg * wEdge;
                     bl = bl * (1f - wEdge) + eb * wEdge;
@@ -220,7 +252,7 @@ final class HandsRenderer {
         }
     }
 
-    /** 银白色圆形轴帽：上亮下暗的金属渐变 + 可选窄描边。 */
+    /** 银色圆形轴帽：上亮下暗的金属渐变 + 可选窄描边（与蓝钢指针同图：中心帽为抛光钢色）。 */
     static void drawLitDisc(int[] px, int n, float cx, float cy, float r,
                             float edgeWidth, int edgeColor, float strength) {
         int x0 = Math.max(0, (int) Math.floor(cx - r) - 1);
@@ -329,7 +361,7 @@ final class HandsRenderer {
             boxBlurH(a, tmp, n, r);
             boxBlurV(tmp, a, n, r);
         }
-        int shadowColor = 0x24282E; // 冷中性深灰（银白指针的投影，与旧金色暖棕 0x2E2414 对应）
+        int shadowColor = 0x1E2836; // 深蓝灰（蓝钢指针的投影）
         for (int i = 0; i < total; i++) {
             int sa = Math.min(255, Math.round(a[i] * strength));
             dst[i] = (sa << 24) | shadowColor;

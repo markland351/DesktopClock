@@ -10,8 +10,8 @@ android {
         applicationId 'com.nomos.desktopclock'
         minSdk 26
         targetSdk 36
-        versionCode 4
-        versionName '1.0.3'
+        versionCode 5
+        versionName '1.0.4'
         // 本机已有 36.1.0，显式指定可绕开对 35.0.0 的自动下载安装
         buildToolsVersion = "36.1.0"
     }
