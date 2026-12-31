@@ -1,23 +1,25 @@
 package com.nomos.desktopclock;
 
 /**
- * 指针逐像素渲染：移植自桌面版 desktop_clock.py 的 _draw_hand / _draw_lit_disc。
+ * 2. 指针逐像素渲染：移植自桌面版 desktop_clock.py 的 _draw_hand / _draw_lit_disc。
  *
  * 桌面版在 4x 超采样画布上按世界坐标计算顶光金属明暗，再用 LANCZOS 缩小。
- * 安卓版直接按显示分辨率做解析抗锯齿（SDF 覆盖率），保留同样的光照公式、
- * 金色查找表与阴影参数。
+ * 安卓版直接按显示分辨率做解析抗锯齿（SDF 覆盖率），保留同样的光照公式，
+ * 配色改为 Omega Speedmaster Chronoscope 的镀铑银白指针（参照
+ * omegawatches.com 32933435102001 产品图：针身近 RGB(253,250,249)，
+ * 金属明暗为中性略冷灰，投影同步改为冷灰以匹配银白针身）。
  */
 final class HandsRenderer {
-    private static final float[] SHADE = {150f, 124f, 70f};
-    private static final float[] LIGHT = {245f, 224f, 172f};
-    private static final float[] SPEC = {255f, 248f, 228f};
-    private static final float[] EDGE = {108f, 84f, 40f};
-    private static final float[][] GOLD = buildGoldLut();
+    private static final float[] SHADE = {160f, 160f, 162f};
+    private static final float[] LIGHT = {249f, 249f, 250f};
+    private static final float[] SPEC = {255f, 255f, 254f};
+    private static final float[] EDGE = {108f, 109f, 115f};
+    private static final float[][] SILVER = buildSilverLut();
 
     private HandsRenderer() {
     }
 
-    private static float[][] buildGoldLut() {
+    private static float[][] buildSilverLut() {
         float[][] lut = new float[256][3];
         for (int i = 0; i < 256; i++) {
             float t = i / 255f;
@@ -36,7 +38,7 @@ final class HandsRenderer {
         return lut;
     }
 
-    private static int goldIndex(float t) {
+    private static int silverIndex(float t) {
         int idx = (int) (t * 255f + 0.5f);
         return idx < 0 ? 0 : Math.min(255, idx);
     }
@@ -193,12 +195,12 @@ final class HandsRenderer {
                 float p = clamp(-dy / span, -1f, 1f);
                 float q = hw > 0f ? clamp(-vy * b / hw, -1f, 1f) : 0f;
                 float t = clamp(0.55f + 0.32f * p + 0.55f * q, 0f, 1f);
-                float[] gold = GOLD[goldIndex(t)];
-                float r = gold[0];
-                float g = gold[1];
-                float bl = gold[2];
+                float[] silver = SILVER[silverIndex(t)];
+                float r = silver[0];
+                float g = silver[1];
+                float bl = silver[2];
 
-                // 阴影窄边：背光侧为深金暗边，受光侧过渡为高光，指针整体朝下时同步压暗
+                // 阴影窄边：背光侧为深银暗边，受光侧过渡为高光，指针整体朝下时同步压暗
                 float wEdge = (covInside - covInner) / covInside;
                 if (wEdge > 0.001f) {
                     float qe = -vy * (b > 0f ? 1f : (b < 0f ? -1f : 0f));
@@ -218,7 +220,7 @@ final class HandsRenderer {
         }
     }
 
-    /** 金色圆形轴帽：上亮下暗的金属渐变 + 可选窄描边。 */
+    /** 银白色圆形轴帽：上亮下暗的金属渐变 + 可选窄描边。 */
     static void drawLitDisc(int[] px, int n, float cx, float cy, float r,
                             float edgeWidth, int edgeColor, float strength) {
         int x0 = Math.max(0, (int) Math.floor(cx - r) - 1);
@@ -244,10 +246,10 @@ final class HandsRenderer {
                     continue;
                 }
                 float t = clamp(0.5f - strength * clamp(dy / safeR, -1f, 1f), 0f, 1f);
-                float[] gold = GOLD[goldIndex(t)];
-                float cr = gold[0];
-                float cg = gold[1];
-                float cb = gold[2];
+                float[] silver = SILVER[silverIndex(t)];
+                float cr = silver[0];
+                float cg = silver[1];
+                float cb = silver[2];
                 if (edgeWidth > 0f) {
                     float innerCov = clamp01(innerR + 0.5f - dist);
                     float wEdge = (cov - innerCov) / cov;
@@ -327,7 +329,7 @@ final class HandsRenderer {
             boxBlurH(a, tmp, n, r);
             boxBlurV(tmp, a, n, r);
         }
-        int shadowColor = 0x2E2414; // (46, 36, 20)
+        int shadowColor = 0x24282E; // 冷中性深灰（银白指针的投影，与旧金色暖棕 0x2E2414 对应）
         for (int i = 0; i < total; i++) {
             int sa = Math.min(255, Math.round(a[i] * strength));
             dst[i] = (sa << 24) | shadowColor;

@@ -106,9 +106,9 @@ public class ClockView extends View {
         HandsRenderer.drawHand(px, n, cx, cy, aHour, 78.0f, 3.8f, 10.0f, s, 0.26f, true);
         HandsRenderer.drawHand(px, n, cx, cy, aMin, 116.0f, 2.8f, 10.0f, s, 0.26f, true);
 
-        // 中心金色轴帽 + 银色中心销
+        // 中心银白轴帽（Omega Speedmaster Chronoscope 抛光钢色）+ 银色中心销
         HandsRenderer.drawLitDisc(px, n, cx, cy, 5.6f * s,
-                Math.max(1f, 0.6f * s), 0xFF6C5428, 0.55f);
+                Math.max(1f, 0.6f * s), 0xFF6C6D73, 0.55f);
         HandsRenderer.drawPin(px, n, cx, cy, 2.2f * s, 0.5f * s, 0xFFE8E9EC, 0xFF6076A4);
 
         // 小秒盘指针（细长直针，末端收尖）
