@@ -6,7 +6,10 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.view.OrientationEventListener;
+import android.view.Surface;
 import android.view.View;
+import android.view.WindowManager;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -50,6 +53,49 @@ public class ClockView extends View {
     private int[] tmpA;
     private int[] tmpB;
     private OnFrameListener frameListener;
+    private OrientationEventListener orientationListener;
+    private int displayRotationDeg = 0;
+
+    /**
+     * 读取系统当前显示方向（角度），用于把传感器得到的“设备绝对方向”
+     * 换算成“相对于屏幕内容的方向”。
+     */
+    private int readDisplayRotationDeg() {
+        try {
+            WindowManager wm = (WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE);
+            if (wm == null) {
+                return 0;
+            }
+            switch (wm.getDefaultDisplay().getRotation()) {
+                case Surface.ROTATION_90:
+                    return 90;
+                case Surface.ROTATION_180:
+                    return 180;
+                case Surface.ROTATION_270:
+                    return 270;
+                default:
+                    return 0;
+            }
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /**
+     * 手机倒置（相对屏幕内容约 180°）时把表盘旋转 180°，正立时转回。
+     * 同时兼容“系统自动旋转开启”（显示已翻转）和“自动旋转关闭”两种情况。
+     */
+    private void applyDeviceOrientation(int angle) {
+        displayRotationDeg = readDisplayRotationDeg();
+        int rel = ((angle - displayRotationDeg) % 360 + 360) % 360;
+        int target = (rel >= 135 && rel <= 225) ? 180 : 0;
+        if (Math.abs(getRotation() - target) > 1f) {
+            animate()
+                    .rotation(target)
+                    .setDuration(250)
+                    .start();
+        }
+    }
 
     public ClockView(Context context) {
         super(context);
@@ -188,6 +234,33 @@ public class ClockView extends View {
         if (getWindowVisibility() == VISIBLE) {
             postInvalidateOnAnimation();
         }
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (orientationListener == null) {
+            orientationListener = new OrientationEventListener(getContext()) {
+                @Override
+                public void onOrientationChanged(int angle) {
+                    // angle == ORIENTATION_UNKNOWN (-1) 时保持当前状态
+                    if (angle >= 0) {
+                        applyDeviceOrientation(angle);
+                    }
+                }
+            };
+        }
+        if (orientationListener.canDetectOrientation()) {
+            orientationListener.enable();
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        if (orientationListener != null) {
+            orientationListener.disable();
+        }
+        super.onDetachedFromWindow();
     }
 
     @Override

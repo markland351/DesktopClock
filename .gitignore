@@ -10,3 +10,6 @@ android/.gradle/
 android/app/build/
 android/build/
 android/local.properties
+
+# GitHub token (do not commit)
+GITHUB.txt
